@@ -10,6 +10,15 @@ from red_commons.logging import getLogger
 from redbot.core import Config, commands
 from redbot.core.utils.chat_formatting import pagify
 
+from .logic import (
+    cast_vote,
+    get_prompt_target_week,
+    get_round_scores,
+    get_round_winners,
+    get_week_start_and_phase,
+    remove_vote,
+)
+
 LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
 
 
@@ -36,9 +45,7 @@ class MusicLeague(commands.Cog):
         guild_config = self.config.guild(guild)
         timezone_name = await guild_config.timezone()
         local_now = datetime.now(pytz.timezone(timezone_name))
-        days_since_sunday = (local_now.weekday() + 1) % 7
-        week_start = (local_now.date() - timedelta(days=days_since_sunday)).isoformat()
-        phase = "submissions" if local_now.weekday() in {6, 0, 1} else "voting"
+        week_start, phase = get_week_start_and_phase(local_now.date())
         legacy_submissions = await guild_config.submissions()
 
         async with guild_config.rounds() as rounds:
@@ -67,31 +74,6 @@ class MusicLeague(commands.Cog):
             await guild_config.submissions.set([])
 
         return week_start, phase, timezone_name
-
-    @staticmethod
-    def _get_round_scores(round_data):
-        scores = {
-            str(song["user_id"]): 0
-            for song in round_data.get("submissions", [])
-        }
-        for voter_id, ballot in round_data.get("votes", {}).items():
-            voter_id = str(voter_id)
-            for song_user_id, points in ballot.items():
-                if song_user_id in scores and song_user_id != voter_id:
-                    scores[song_user_id] += points
-        return scores
-
-    @classmethod
-    def _get_round_winners(cls, round_data):
-        scores = cls._get_round_scores(round_data)
-        highest_score = max(scores.values(), default=0)
-        if highest_score == 0:
-            return []
-        return [
-            int(user_id)
-            for user_id, score in scores.items()
-            if score == highest_score
-        ]
 
     async def _announce_phase(self, guild):
         week_start, phase, timezone_name = await self._get_weekly_state(guild)
@@ -128,10 +110,10 @@ class MusicLeague(commands.Cog):
             previous_week_start = (current_week - timedelta(days=7)).isoformat()
             previous_round = rounds.get(previous_week_start)
             winner_user_ids = (
-                self._get_round_winners(previous_round) if previous_round else []
+                get_round_winners(previous_round) if previous_round else []
             )
             if winner_user_ids:
-                next_week_start = (current_week + timedelta(days=7)).isoformat()
+                next_week_start = get_prompt_target_week(week_start)
                 winner_mentions = ", ".join(
                     f"<@{winner_user_id}>" for winner_user_id in winner_user_ids
                 )
@@ -143,7 +125,9 @@ class MusicLeague(commands.Cog):
                     users=[
                         discord.Object(id=winner_user_id)
                         for winner_user_id in winner_user_ids
-                    ]
+                    ],
+                    everyone=False,
+                    roles=False,
                 )
         else:
             message = (
@@ -308,7 +292,10 @@ class MusicLeague(commands.Cog):
             for index, song in enumerate(submissions, start=1)
         ]
         for page in pagify("\n\n".join(entries), page_length=1900):
-            await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
+            await ctx.send(
+                page,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     @musicleague.command()
     async def scoreboard(self, ctx):
@@ -325,7 +312,7 @@ class MusicLeague(commands.Cog):
             )
             return
 
-        scores = self._get_round_scores(completed_round)
+        scores = get_round_scores(completed_round)
         ranked_songs = sorted(
             completed_round["submissions"],
             key=lambda song: scores[str(song["user_id"])],
@@ -337,7 +324,7 @@ class MusicLeague(commands.Cog):
             f"{discord.utils.escape_markdown(song['title'])}"
             for song in ranked_songs
         ]
-        winners = self._get_round_winners(completed_round)
+        winners = get_round_winners(completed_round)
         if winners:
             winner_list = ", ".join(f"<@{winner_id}>" for winner_id in winners)
             header = (
@@ -374,7 +361,7 @@ class MusicLeague(commands.Cog):
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
         current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
         previous_week_start = (current_week - timedelta(days=7)).isoformat()
-        target_week_start = (current_week + timedelta(days=7)).isoformat()
+        target_week_start = get_prompt_target_week(week_start)
         guild_config = self.config.guild(ctx.guild)
         error = None
         response = None
@@ -382,7 +369,7 @@ class MusicLeague(commands.Cog):
         async with guild_config.rounds() as rounds:
             previous_round = rounds.get(previous_week_start)
             winner_user_ids = (
-                self._get_round_winners(previous_round) if previous_round else []
+                get_round_winners(previous_round) if previous_round else []
             )
             if not winner_user_ids:
                 error = "The previous round has no scored winner yet."
@@ -431,38 +418,14 @@ class MusicLeague(commands.Cog):
             )
             return
 
-        error = None
-        response = None
         async with self.config.guild(ctx.guild).rounds() as rounds:
             current_round = rounds[week_start]
-            submissions = current_round["submissions"]
-            if song_number < 1 or song_number > len(submissions):
-                error = "Choose a song number from the current playlist."
-            elif points not in {1, 2, 3}:
-                error = "Each song can receive 1, 2, or 3 points."
-            else:
-                song_user_id = str(submissions[song_number - 1]["user_id"])
-                voter_id = str(ctx.author.id)
-                if song_user_id == voter_id:
-                    error = "You can't vote for your own submission."
-                else:
-                    ballot = current_round.setdefault("votes", {}).setdefault(
-                        voter_id,
-                        {},
-                    )
-                    existing_points = ballot.get(song_user_id, 0)
-                    total_points = sum(ballot.values()) - existing_points + points
-                    if total_points > 7:
-                        error = "Your ballot cannot exceed 7 total points."
-                    else:
-                        ballot[song_user_id] = points
-                        if total_points == 7:
-                            response = "Vote saved. Your ballot is complete (7/7)."
-                        else:
-                            response = (
-                                f"Vote saved. You have {total_points}/7 "
-                                "points allocated."
-                            )
+            error, response = cast_vote(
+                current_round,
+                ctx.author.id,
+                song_number,
+                points,
+            )
 
         if error is not None:
             await ctx.send(error, ephemeral=True)
@@ -486,29 +449,13 @@ class MusicLeague(commands.Cog):
             )
             return
 
-        error = None
-        response = None
         async with self.config.guild(ctx.guild).rounds() as rounds:
             current_round = rounds[week_start]
-            submissions = current_round["submissions"]
-            if song_number < 1 or song_number > len(submissions):
-                error = "Choose a song number from the current playlist."
-            else:
-                song_user_id = str(submissions[song_number - 1]["user_id"])
-                ballot = current_round.setdefault("votes", {}).get(
-                    str(ctx.author.id),
-                    {},
-                )
-                if song_user_id not in ballot:
-                    error = "You haven't voted for that song."
-                else:
-                    del ballot[song_user_id]
-                    if not ballot:
-                        current_round["votes"].pop(str(ctx.author.id), None)
-                    total_points = sum(ballot.values())
-                    response = (
-                        f"Vote removed. You have {total_points}/7 points allocated."
-                    )
+            error, response = remove_vote(
+                current_round,
+                ctx.author.id,
+                song_number,
+            )
 
         if error is not None:
             await ctx.send(error, ephemeral=True)

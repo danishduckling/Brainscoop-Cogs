@@ -1,0 +1,122 @@
+import unittest
+from datetime import date
+
+from MusicLeague.logic import (
+    cast_vote,
+    get_prompt_target_week,
+    get_round_scores,
+    get_round_winners,
+    get_week_start_and_phase,
+    remove_vote,
+)
+
+
+class WeeklyScheduleTests(unittest.TestCase):
+    def test_submission_and_voting_days_share_sunday_week_start(self):
+        expected = {
+            date(2026, 1, 4): "submissions",
+            date(2026, 1, 5): "submissions",
+            date(2026, 1, 6): "submissions",
+            date(2026, 1, 7): "voting",
+            date(2026, 1, 8): "voting",
+            date(2026, 1, 9): "voting",
+            date(2026, 1, 10): "voting",
+        }
+
+        for local_date, phase in expected.items():
+            with self.subTest(local_date=local_date):
+                self.assertEqual(
+                    get_week_start_and_phase(local_date),
+                    ("2026-01-04", phase),
+                )
+
+    def test_sunday_starts_a_new_round(self):
+        self.assertEqual(
+            get_week_start_and_phase(date(2026, 1, 11)),
+            ("2026-01-11", "submissions"),
+        )
+
+
+class VotingTests(unittest.TestCase):
+    def setUp(self):
+        self.round_data = {
+            "submissions": [
+                {"user_id": 1},
+                {"user_id": 2},
+                {"user_id": 3},
+                {"user_id": 4},
+            ],
+            "votes": {},
+        }
+
+    def test_rejects_self_vote_and_invalid_points(self):
+        error, response = cast_vote(self.round_data, 1, 1, 2)
+        self.assertEqual(error, "You can't vote for your own submission.")
+        self.assertIsNone(response)
+
+        error, response = cast_vote(self.round_data, 9, 1, 4)
+        self.assertEqual(error, "Each song can receive 1, 2, or 3 points.")
+        self.assertIsNone(response)
+        self.assertEqual(self.round_data["votes"], {})
+
+    def test_ballot_is_limited_to_seven_and_replacements_recalculate_total(self):
+        for song_number, points in ((1, 3), (2, 3), (3, 1)):
+            error, _ = cast_vote(self.round_data, 9, song_number, points)
+            self.assertIsNone(error)
+
+        error, response = cast_vote(self.round_data, 9, 3, 2)
+        self.assertEqual(error, "Your ballot cannot exceed 7 total points.")
+        self.assertIsNone(response)
+        self.assertEqual(self.round_data["votes"]["9"]["3"], 1)
+
+        error, response = cast_vote(self.round_data, 9, 1, 1)
+        self.assertIsNone(error)
+        self.assertEqual(response, "Vote saved. You have 5/7 points allocated.")
+
+    def test_removing_last_vote_clears_the_ballot(self):
+        cast_vote(self.round_data, 9, 2, 3)
+
+        error, response = remove_vote(self.round_data, 9, 2)
+
+        self.assertIsNone(error)
+        self.assertEqual(response, "Vote removed. You have 0/7 points allocated.")
+        self.assertNotIn("9", self.round_data["votes"])
+
+    def test_rejects_votes_outside_the_playlist(self):
+        error, response = cast_vote(self.round_data, 9, 0, 1)
+
+        self.assertEqual(error, "Choose a song number from the current playlist.")
+        self.assertIsNone(response)
+        self.assertEqual(self.round_data["votes"], {})
+
+
+class ScoringAndPromptTests(unittest.TestCase):
+    def test_scores_ignore_self_votes_and_include_tied_winners(self):
+        round_data = {
+            "submissions": [{"user_id": 1}, {"user_id": 2}, {"user_id": 3}],
+            "votes": {
+                "1": {"1": 3, "2": 1},
+                "8": {"1": 2, "2": 3, "unknown": 10},
+                "9": {"3": 3},
+                "10": {"1": 2},
+            },
+        }
+
+        self.assertEqual(
+            get_round_scores(round_data),
+            {"1": 4, "2": 4, "3": 3},
+        )
+        self.assertEqual(get_round_winners(round_data), [1, 2])
+
+    def test_unscored_round_has_no_winners(self):
+        self.assertEqual(
+            get_round_winners({"submissions": [{"user_id": 1}], "votes": {}}),
+            [],
+        )
+
+    def test_previous_round_winner_prompt_targets_the_round_after_next(self):
+        self.assertEqual(get_prompt_target_week("2026-01-11"), "2026-01-18")
+
+
+if __name__ == "__main__":
+    unittest.main()
