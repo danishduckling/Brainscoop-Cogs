@@ -182,7 +182,13 @@ class MusicLeague(commands.Cog):
             round_data.get("prompt"),
         )
         if not embeds:
-            return False
+            empty_embed = discord.Embed(
+                title=f"Music League Playlist - Week of {week_start}",
+                description="No songs were submitted for this round.",
+                color=discord.Color.blurple(),
+            )
+            empty_embed.set_footer(text="0 songs")
+            embeds = [empty_embed]
 
         role_id = await self.config.guild(guild).notification_role_id()
         role = guild.get_role(role_id) if role_id is not None else None
@@ -191,7 +197,50 @@ class MusicLeague(commands.Cog):
             if role is not None
             else discord.AllowedMentions.none()
         )
-        content = role.mention if role is not None else None
+        announcement = (
+            f"Voting is open for the Music League playlist for the week of "
+            f"{week_start}. The playlist is below. Use `/musicleague playlist` "
+            "to view it privately."
+        )
+        if role is not None:
+            announcement = f"{announcement}\n{role.mention}"
+
+        announcement_id = round_data.get("voting_announcement_message_id")
+        if announcement_id:
+            try:
+                announcement_message = await channel.fetch_message(announcement_id)
+            except discord.NotFound:
+                announcement_message = None
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.exception(
+                    "Failed to fetch voting announcement for round %s in guild %s",
+                    week_start,
+                    guild.id,
+                )
+                return False
+        else:
+            announcement_message = None
+
+        try:
+            if announcement_message is None:
+                announcement_message = await channel.send(
+                    announcement,
+                    allowed_mentions=allowed_mentions,
+                )
+                round_data["voting_announcement_message_id"] = announcement_message.id
+            else:
+                await announcement_message.edit(
+                    content=announcement,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except discord.HTTPException:
+            LOGGER.exception(
+                "Failed to post voting announcement for round %s in guild %s",
+                week_start,
+                guild.id,
+            )
+            return False
+
         message_ids = round_data.setdefault("playlist_message_ids", [])
 
         for index, embed in enumerate(embeds):
@@ -200,18 +249,17 @@ class MusicLeague(commands.Cog):
                 try:
                     message = await channel.fetch_message(message_id)
                     await message.edit(
-                        content=content if index == 0 else None,
+                        content=None,
                         embed=embed,
-                        allowed_mentions=allowed_mentions,
+                        allowed_mentions=discord.AllowedMentions.none(),
                     )
                     continue
                 except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                     pass
             try:
                 message = await channel.send(
-                    content=content if index == 0 else None,
                     embed=embed,
-                    allowed_mentions=allowed_mentions,
+                    allowed_mentions=discord.AllowedMentions.none(),
                 )
                 if index < len(message_ids):
                     message_ids[index] = message.id
@@ -355,25 +403,6 @@ class MusicLeague(commands.Cog):
                     roles=[role] if role is not None else False,
                 )
         else:
-            message = (
-                f"Voting is open for the Music League playlist for the week of "
-                f"{week_start} ({timezone_name}). Use `/musicleague playlist`."
-            )
-            if role is not None:
-                message += f"\n{role.mention}"
-            if not current_round.get("submissions"):
-                try:
-                    await channel.send(message, allowed_mentions=allowed_mentions)
-                except discord.HTTPException:
-                    LOGGER.exception(
-                        "Failed to post empty voting playlist announcement in guild %s",
-                        guild.id,
-                    )
-                    return False
-                async with guild_config.rounds() as rounds:
-                    rounds[week_start]["announced_phase"] = phase
-                    rounds[week_start]["playlist_published"] = True
-                return True
             async with guild_config.rounds() as rounds:
                 published = await self._publish_playlist(
                     guild,
@@ -580,8 +609,20 @@ class MusicLeague(commands.Cog):
             week_start,
             ctx.guild.id,
         )
+        channel_id = await guild_config.announcement_channel_id()
+        channel = ctx.guild.get_channel(channel_id) if channel_id is not None else None
+        if isinstance(channel, discord.TextChannel):
+            response = (
+                f"Manually triggered the `{phase}` phase for the week of "
+                f"{week_start}. The announcement was posted in {channel.mention}."
+            )
+        else:
+            response = (
+                f"Manually triggered the `{phase}` phase for the week of "
+                f"{week_start}."
+            )
         await ctx.send(
-            f"Manually triggered the `{phase}` phase for the week of {week_start}.",
+            response,
             ephemeral=True,
         )
 
