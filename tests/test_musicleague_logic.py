@@ -7,6 +7,8 @@ from MusicLeague.logic import (
     get_round_scores,
     get_round_winners,
     get_week_start_and_phase,
+    normalize_music_url,
+    normalize_track_identity,
     remove_vote,
 )
 
@@ -35,6 +37,34 @@ class WeeklyScheduleTests(unittest.TestCase):
             get_week_start_and_phase(date(2026, 1, 11)),
             ("2026-01-11", "submissions"),
         )
+
+
+class URLNormalizationTests(unittest.TestCase):
+    def test_youtube_urls_use_one_video_identity(self):
+        urls = (
+            "https://youtu.be/dQw4w9WgXcQ?si=tracking",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+        )
+        normalized = [normalize_music_url(url) for url in urls]
+        self.assertTrue(all(identity == "youtube:dQw4w9WgXcQ" for _, identity in normalized))
+        self.assertEqual(normalized[0][0], "https://music.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    def test_spotify_track_tracking_parameters_are_removed(self):
+        normalized, identity = normalize_music_url(
+            "https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC?si=abc&utm_source=copy-link"
+        )
+        self.assertEqual(normalized, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")
+        self.assertEqual(identity, "spotify:4uLU6hMCjMI75M1A2tKUQC")
+
+    def test_track_identity_preserves_artist_and_album_context(self):
+        identity = normalize_track_identity(
+            "Song",
+            artist="Artist",
+            album="Album",
+            duration=180,
+        )
+        self.assertEqual(identity, "song artist album 180")
 
 
 class VotingTests(unittest.TestCase):

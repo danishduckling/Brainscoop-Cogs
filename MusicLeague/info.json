@@ -7,7 +7,7 @@
     "install_msg": "Thanks for installing MusicLeague. Admins can set the schedule time zone with `/musicleague timezone` and announcement channel with `/musicleague channel`. Use `/musicleague submit`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt` to play.",
     "min_bot_version": "3.5.0",
     "name": "MusicLeague",
-    "requirements": ["pytz"],
+    "requirements": ["pytz", "aiohttp"],
     "short": "Bot-managed weekly Music League playlists.",
     "tags": ["music", "musicleague", "brainscoop"],
     "type": "COG"

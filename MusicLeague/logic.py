@@ -1,4 +1,85 @@
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlencode, urlsplit
+import re
+
+
+def normalize_music_url(url):
+    parsed = urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
+        return url.strip(), None
+
+    host = host[4:] if host.startswith("www.") else host
+    path = parsed.path.rstrip("/") or "/"
+
+    if host in {"youtu.be", "youtube.com", "m.youtube.com", "music.youtube.com"}:
+        video_id = None
+        query = parse_qs(parsed.query)
+        if host == "youtu.be":
+            video_id = path.strip("/").split("/")[0]
+        elif path.startswith("/watch"):
+            video_id = query.get("v", [None])[0]
+        else:
+            match = re.match(r"/(?:shorts|live|embed)/([^/?]+)", path)
+            if match:
+                video_id = match.group(1)
+        if video_id:
+            normalized = f"https://music.youtube.com/watch?v={video_id}"
+            return normalized, f"youtube:{video_id}"
+
+    if host in {"open.spotify.com", "spotify.com"}:
+        match = re.match(r"/(?:intl-[^/]+/)?track/([A-Za-z0-9]+)", path)
+        if match:
+            track_id = match.group(1)
+            return f"https://open.spotify.com/track/{track_id}", f"spotify:{track_id}"
+
+    if host in {"soundcloud.com", "www.soundcloud.com"}:
+        clean_query = _meaningful_query(parsed.query)
+        suffix = f"?{urlencode(clean_query)}" if clean_query else ""
+        return f"https://{host}{path}{suffix}", f"url:{host}{path}"
+
+    if host.endswith(".bandcamp.com") or host == "bandcamp.com":
+        clean_query = _meaningful_query(parsed.query)
+        suffix = f"?{urlencode(clean_query)}" if clean_query else ""
+        return f"https://{host}{path}{suffix}", f"url:{host}{path}"
+
+    clean_query = _meaningful_query(parsed.query)
+    suffix = f"?{urlencode(clean_query)}" if clean_query else ""
+    return f"{scheme}://{host}{path}{suffix}", f"url:{host}{path}"
+
+
+def _meaningful_query(query):
+    ignored = {
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "si",
+        "ref",
+        "from",
+        "feature",
+    }
+    pairs = parse_qs(query, keep_blank_values=True)
+    return {
+        key: values[-1]
+        for key, values in pairs.items()
+        if key.lower() not in ignored
+    }
+
+
+def normalize_track_identity(title, artist=None, album=None, duration=None):
+    parts = [title]
+    if artist:
+        parts.append(artist)
+    if album:
+        parts.append(album)
+    if duration:
+        parts.append(str(duration))
+    text = " ".join(str(part).strip() for part in parts if str(part).strip()).lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def get_week_start_and_phase(local_date):
