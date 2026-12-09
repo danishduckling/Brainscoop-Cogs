@@ -7,6 +7,7 @@ from MusicLeague.logic import (
     get_round_scores,
     get_round_winners,
     get_week_start_and_phase,
+    is_duplicate_submission,
     normalize_music_url,
     normalize_track_identity,
     remove_vote,
@@ -65,6 +66,28 @@ class URLNormalizationTests(unittest.TestCase):
             duration=180,
         )
         self.assertEqual(identity, "song artist album 180")
+
+    def test_duplicate_submission_matches_normalized_url_or_track_identity(self):
+        submissions = [
+            {
+                "identity": "spotify:track123",
+                "normalized_url": "https://open.spotify.com/track/track123",
+            }
+        ]
+        self.assertTrue(
+            is_duplicate_submission(
+                submissions,
+                identity="spotify:track123",
+                normalized_url="https://open.spotify.com/track/track123",
+            )
+        )
+        self.assertTrue(
+            is_duplicate_submission(
+                submissions,
+                identity="track:other",
+                normalized_url="https://open.spotify.com/track/track123",
+            )
+        )
 
 
 class VotingTests(unittest.TestCase):

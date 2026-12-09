@@ -82,6 +82,17 @@ def normalize_track_identity(title, artist=None, album=None, duration=None):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def is_duplicate_submission(submissions, identity=None, normalized_url=None):
+    for song in submissions:
+        if identity and song.get("identity") == identity:
+            return True
+        if normalized_url and song.get("normalized_url") == normalized_url:
+            return True
+        if normalized_url and song.get("url") == normalized_url:
+            return True
+    return False
+
+
 def get_week_start_and_phase(local_date):
     days_since_sunday = (local_date.weekday() + 1) % 7
     week_start = local_date - timedelta(days=days_since_sunday)

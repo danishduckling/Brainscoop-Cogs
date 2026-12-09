@@ -18,6 +18,7 @@ from .logic import (
     get_round_scores,
     get_round_winners,
     get_week_start_and_phase,
+    is_duplicate_submission,
     normalize_music_url,
     remove_vote,
 )
@@ -101,10 +102,15 @@ class MusicLeague(commands.Cog):
             cache[cache_key] = {"expires_at": expires_at, "value": value}
         return value
 
-    def _playlist_embeds(self, week_start, submissions):
+    def _playlist_embeds(self, week_start, submissions, prompt=None):
         embeds = []
         page_entries = []
         page_length = 0
+        prompt_header = (
+            f"**Prompt:** {discord.utils.escape_markdown(str(prompt))}\n\n"
+            if prompt
+            else ""
+        )
         for index, song in enumerate(submissions, start=1):
             title = discord.utils.escape_markdown(str(song.get("title") or "Unknown title"))
             artist = song.get("artist")
@@ -134,7 +140,7 @@ class MusicLeague(commands.Cog):
                 embeds.append(
                     discord.Embed(
                         title=f"Music League Playlist - Week of {week_start}",
-                        description="\n\n".join(page_entries),
+                        description=prompt_header + "\n\n".join(page_entries),
                         color=discord.Color.blurple(),
                     )
                 )
@@ -147,16 +153,18 @@ class MusicLeague(commands.Cog):
             embeds.append(
                 discord.Embed(
                     title=f"Music League Playlist - Week of {week_start}",
-                    description="\n\n".join(page_entries),
+                    description=prompt_header + "\n\n".join(page_entries),
                     color=discord.Color.blurple(),
                 )
             )
-        for embed in embeds:
-            embed.set_footer(text=f"{len(submissions)} songs")
+        for page_number, embed in enumerate(embeds, start=1):
+            embed.set_footer(
+                text=f"{len(submissions)} songs • Page {page_number}/{len(embeds)}"
+            )
         return embeds
 
-    async def _send_playlist(self, ctx, week_start, submissions):
-        embeds = self._playlist_embeds(week_start, submissions)
+    async def _send_playlist(self, ctx, week_start, submissions, prompt=None):
+        embeds = self._playlist_embeds(week_start, submissions, prompt)
         if not embeds:
             await ctx.send(
                 "The Music League playlist for this round is empty.",
@@ -168,7 +176,11 @@ class MusicLeague(commands.Cog):
 
     async def _publish_playlist(self, guild, channel, week_start, round_data):
         submissions = round_data.get("submissions", [])
-        embeds = self._playlist_embeds(week_start, submissions)
+        embeds = self._playlist_embeds(
+            week_start,
+            submissions,
+            round_data.get("prompt"),
+        )
         if not embeds:
             return False
 
@@ -237,6 +249,7 @@ class MusicLeague(commands.Cog):
             )
             current_round.setdefault("prompt", None)
             current_round.setdefault("votes", {})
+            round_override = current_round.setdefault("phase_override", None)
             if legacy_submissions:
                 existing_user_ids = {
                     song["user_id"] for song in current_round["submissions"]
@@ -250,6 +263,8 @@ class MusicLeague(commands.Cog):
         if legacy_submissions:
             await guild_config.submissions.set([])
 
+        if round_override in {"submissions", "voting"}:
+            phase = round_override
         return week_start, phase, timezone_name
 
     async def _announce_phase(self, guild, force_phase=None, force_week_start=None):
@@ -269,6 +284,9 @@ class MusicLeague(commands.Cog):
                     "votes": {},
                 },
             )
+            round_override = rounds[week_start].get("phase_override")
+            if force_phase is None and round_override in {"submissions", "voting"}:
+                phase = round_override
         channel_id = await guild_config.announcement_channel_id()
         if channel_id is None:
             return False
@@ -284,7 +302,7 @@ class MusicLeague(commands.Cog):
 
         rounds = await guild_config.rounds()
         current_round = rounds[week_start]
-        if current_round.get("announced_phase") == phase:
+        if force_phase is None and current_round.get("announced_phase") == phase:
             if phase == "voting" and not current_round.get("playlist_published"):
                 async with guild_config.rounds() as mutable_rounds:
                     return await self._publish_playlist(
@@ -529,6 +547,21 @@ class MusicLeague(commands.Cog):
             )
             return
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
+        guild_config = self.config.guild(ctx.guild)
+        async with guild_config.rounds() as rounds:
+            round_data = rounds.setdefault(
+                week_start,
+                {
+                    "announced_phase": None,
+                    "prompt": None,
+                    "submissions": [],
+                    "votes": {},
+                },
+            )
+            round_data["phase_override"] = phase
+            round_data["announced_phase"] = None
+            if phase == "voting":
+                round_data["playlist_published"] = False
         announced = await self._announce_phase(
             ctx.guild,
             force_phase=phase,
@@ -553,13 +586,12 @@ class MusicLeague(commands.Cog):
         )
 
     @musicleague.command()
-    async def submit(self, ctx, title: str, url: str):
+    async def submit(self, ctx, url: str):
         """Submit or replace your song during the submission phase."""
         if ctx.interaction is None:
             await ctx.send("Use the slash command to submit your song privately.")
             return
 
-        title = title.strip()
         url = url.strip()
         try:
             parsed_url = urlsplit(url)
@@ -567,9 +599,6 @@ class MusicLeague(commands.Cog):
         except ValueError:
             valid_url = False
 
-        if not title:
-            await ctx.send("Enter a song title.", ephemeral=ctx.interaction is not None)
-            return
         if not valid_url:
             await ctx.send(
                 "Enter a full HTTP or HTTPS link to the song.",
@@ -617,20 +646,34 @@ class MusicLeague(commands.Cog):
             spotify_url = None
             youtube_music_url = None
 
+        fallback_title = "Unknown track"
+        if parsed_url.hostname:
+            host_name = parsed_url.hostname.lower()
+            if host_name.startswith("www."):
+                host_name = host_name[4:]
+            fallback_title = f"Track from {host_name}"
+        if identified_title:
+            submitted_title = identified_title
+        else:
+            submitted_title = fallback_title
+
         async with self.config.guild(ctx.guild).rounds() as rounds:
             submissions = rounds[week_start]["submissions"]
             duplicate = next(
                 (
                     song
                     for song in submissions
-                    if song.get("identity") and identity
-                    and song["identity"] == identity
+                    if is_duplicate_submission(
+                        [song],
+                        identity=identity,
+                        normalized_url=normalized_url,
+                    )
                 ),
                 None,
             )
             if duplicate is not None and duplicate["user_id"] != ctx.author.id:
                 await ctx.send(
-                    "That track has already been submitted to this round.",
+                    "That song has already been submitted. Please find another song.",
                     ephemeral=True,
                 )
                 return
@@ -640,7 +683,7 @@ class MusicLeague(commands.Cog):
             )
             song_data = {
                 "user_id": ctx.author.id,
-                "title": identified_title or title,
+                "title": submitted_title,
                 "url": normalized_url,
                 "original_url": url,
                 "normalized_url": normalized_url,
@@ -679,7 +722,12 @@ class MusicLeague(commands.Cog):
                 ephemeral=ctx.interaction is not None,
             )
             return
-        await self._send_playlist(ctx, week_start, submissions)
+        await self._send_playlist(
+            ctx,
+            week_start,
+            submissions,
+            rounds[week_start].get("prompt"),
+        )
 
     @musicleague.command()
     async def scoreboard(self, ctx):
