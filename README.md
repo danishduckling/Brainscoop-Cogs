@@ -29,11 +29,13 @@ discord.py's `LayoutView` API, which was added in discord.py 2.6.0. Red installs
 may bundle a different discord.py version; Music League logs an explicit error
 and does not fall back to embeds if the required component API is unavailable.
 
-For exact Spotify and YouTube Music cross-links, set an allowlisted Song.link
-API key in Red's process environment as `MUSICLEAGUE_SONGLINK_API_KEY` before
-starting the bot. Without a working key, the playlist provides clearly labeled
-Spotify and YouTube Music search links when track metadata is available. The
-keyless Song.link API is no longer available.
+For exact Spotify and YouTube Music cross-links, a server admin can run
+`/musicleague songlinkkey` and enter an allowlisted Song.link API key in the
+private form. Use `/musicleague songlinkkeyclear` to remove it. The key is
+stored in that server's Red configuration and is not echoed in the response or
+logged. Without a working key, the playlist provides clearly labeled Spotify
+and YouTube Music search links when track metadata is available. The keyless
+Song.link API is no longer available.
 
 ## Cogs
 

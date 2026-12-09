@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import time
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -33,15 +32,72 @@ from .logic import (
 LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
 
 
+class SonglinkApiKeyModal(discord.ui.Modal):
+    """Privately collect the server's Song.link API key."""
+
+    def __init__(self, cog, guild_id):
+        super().__init__(title="Configure Song.link API key", timeout=300)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.api_key_input = discord.ui.TextInput(
+            label="Song.link API key",
+            placeholder="Paste the allowlisted API key",
+            required=True,
+            max_length=256,
+        )
+        self.add_item(self.api_key_input)
+
+    async def on_submit(self, interaction):
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            await interaction.response.send_message(
+                "This form is no longer valid for this server.",
+                ephemeral=True,
+            )
+            return
+
+        permissions = getattr(interaction.user, "guild_permissions", None)
+        is_owner = await self.cog.bot.is_owner(interaction.user)
+        can_manage_guild = permissions is not None and (
+            permissions.administrator or permissions.manage_guild
+        )
+        if not is_owner and not can_manage_guild:
+            await interaction.response.send_message(
+                "You need Manage Server permission to configure this key.",
+                ephemeral=True,
+            )
+            return
+
+        api_key = self.api_key_input.value.strip()
+        if not api_key:
+            await interaction.response.send_message(
+                "The API key cannot be empty.",
+                ephemeral=True,
+            )
+            return
+
+        guild_config = self.cog.config.guild(guild)
+        await guild_config.songlink_api_key.set(api_key)
+        await guild_config.lookup_cache.set({})
+        self.cog._warned_missing_songlink_keys.discard(guild.id)
+        await interaction.response.send_message(
+            "The Song.link API key was saved for this server. It will not be "
+            "shown in this response.",
+            ephemeral=True,
+        )
+
+
 class MusicLeague(commands.Cog):
     """Server-specific Music League commands."""
 
     def __init__(self, bot):
         self.bot = bot
+        self._warned_missing_songlink_keys = set()
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
             announcement_channel_id=None,
             notification_role_id=None,
+            songlink_api_key=None,
             rounds={},
             submissions=[],
             timezone="UTC",
@@ -59,12 +115,6 @@ class MusicLeague(commands.Cog):
                 "Music League playlist announcements require discord.py 2.6.0+ "
                 "Components V2 APIs; found discord.py %s. No embed fallback will be used.",
                 getattr(discord, "__version__", "unknown"),
-            )
-        if not os.getenv("MUSICLEAGUE_SONGLINK_API_KEY", "").strip():
-            LOGGER.warning(
-                "Exact cross-platform track matching is disabled because "
-                "MUSICLEAGUE_SONGLINK_API_KEY is not configured; platform search "
-                "links will be used when metadata is available."
             )
         self.weekly_schedule.start()
 
@@ -100,10 +150,17 @@ class MusicLeague(commands.Cog):
         return {}
 
     async def _lookup_track(self, guild, normalized_url, identity):
-        api_key = os.getenv("MUSICLEAGUE_SONGLINK_API_KEY", "").strip()
+        guild_config = self.config.guild(guild)
+        api_key = (await guild_config.songlink_api_key() or "").strip()
+        if not api_key and guild.id not in self._warned_missing_songlink_keys:
+            LOGGER.warning(
+                "Song.link API key is not configured for guild %s; using platform "
+                "search links when track metadata is available.",
+                guild.id,
+            )
+            self._warned_missing_songlink_keys.add(guild.id)
         resolver_mode = "songlink" if api_key else "search"
         cache_key = f"metadata-v3:{resolver_mode}:{identity or normalized_url}"
-        guild_config = self.config.guild(guild)
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
         now = time.time()
@@ -231,8 +288,8 @@ class MusicLeague(commands.Cog):
             except ValueError:
                 LOGGER.warning("Skipping malformed stored Music League URL")
                 continue
-            if identity and identity.startswith("youtube:"):
-                song["youtube_music_url"] = None
+            song["spotify_url"] = None
+            song["youtube_music_url"] = None
             song["spotify_search_url"] = None
             song["youtube_music_search_url"] = None
             metadata = await self._lookup_track(
@@ -240,29 +297,42 @@ class MusicLeague(commands.Cog):
                 normalized_url,
                 identity,
             )
-            if not metadata:
-                continue
-            if metadata.get("title"):
-                song["title"] = metadata["title"]
-            if metadata.get("artist"):
-                song["artist"] = metadata["artist"]
-            if metadata.get("album"):
-                song["album"] = metadata["album"]
-            artwork_url = metadata.get("artwork_url")
-            song["artwork_url"] = (
-                artwork_url if self._is_https_url(artwork_url) else None
-            )
+            if metadata:
+                if metadata.get("title"):
+                    song["title"] = metadata["title"]
+                if metadata.get("artist"):
+                    song["artist"] = metadata["artist"]
+                if metadata.get("album"):
+                    song["album"] = metadata["album"]
+                artwork_url = metadata.get("artwork_url")
+                song["artwork_url"] = (
+                    artwork_url if self._is_https_url(artwork_url) else None
+                )
+                for key in ("spotify_url", "youtube_music_url"):
+                    song[key] = metadata.get(key)
+            else:
+                song["artwork_url"] = None
+
             if identity and identity.startswith("youtube:"):
                 song["platform"] = "youtube"
             elif identity and identity.startswith("spotify:"):
                 song["platform"] = "spotify"
-            for key in (
-                "spotify_url",
-                "youtube_music_url",
-                "spotify_search_url",
-                "youtube_music_search_url",
+            if song.get("title") and not str(song["title"]).lower().startswith(
+                ("track from ", "unknown track")
             ):
-                song[key] = metadata.get(key)
+                song.update(
+                    {
+                        key: value
+                        for key, value in build_track_search_links(
+                            song["title"],
+                            song.get("artist"),
+                        ).items()
+                        if not song.get(key)
+                    }
+                )
+            else:
+                song["spotify_search_url"] = None
+                song["youtube_music_search_url"] = None
             song["normalized_url"] = normalized_url
 
     @staticmethod
@@ -799,6 +869,34 @@ class MusicLeague(commands.Cog):
         await ctx.send(
             f"For the week of {week_start}, {phase_description}. "
             f"The schedule uses {timezone_name}.",
+            ephemeral=ctx.interaction is not None,
+        )
+
+    @musicleague.command(name="songlinkkey")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def set_songlink_key(self, ctx):
+        """Privately set this server's Song.link API key."""
+        if ctx.interaction is None:
+            await ctx.send(
+                "Run `/musicleague songlinkkey` so the key can be entered in a "
+                "private form."
+            )
+            return
+        await ctx.interaction.response.send_modal(
+            SonglinkApiKeyModal(self, ctx.guild.id)
+        )
+
+    @musicleague.command(name="songlinkkeyclear")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def clear_songlink_key(self, ctx):
+        """Remove this server's Song.link API key."""
+        guild_config = self.config.guild(ctx.guild)
+        await guild_config.songlink_api_key.set(None)
+        await guild_config.lookup_cache.set({})
+        self._warned_missing_songlink_keys.discard(ctx.guild.id)
+        await ctx.send(
+            "The Song.link API key was removed for this server. Platform search "
+            "links will be used when track metadata is available.",
             ephemeral=ctx.interaction is not None,
         )
 
