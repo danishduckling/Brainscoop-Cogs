@@ -82,6 +82,67 @@ def normalize_track_identity(title, artist=None, album=None, duration=None):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def get_playlist_links(song):
+    original_url = song.get("original_url") or song.get("url")
+    normalized_url = song.get("normalized_url") or song.get("url") or original_url
+    try:
+        _, original_identity = normalize_music_url(original_url or "")
+    except ValueError:
+        original_identity = None
+    platform = song.get("platform")
+    if not platform and original_identity:
+        if original_identity.startswith("spotify:"):
+            platform = "spotify"
+        elif original_identity.startswith("youtube:"):
+            platform = "youtube"
+
+    spotify_url = song.get("spotify_url")
+    if not spotify_url and platform == "spotify":
+        spotify_url = original_url or normalized_url
+    youtube_url = song.get("youtube_music_url")
+    if not youtube_url and platform == "youtube":
+        youtube_url = normalized_url or original_url
+
+    links = []
+    seen_urls = []
+    for label, url in (
+        ("Spotify", spotify_url),
+        ("YouTube", youtube_url),
+        ("Original", original_url),
+    ):
+        if not isinstance(url, str) or any(character.isspace() for character in url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            hostname = parsed.hostname
+        except ValueError:
+            continue
+        if parsed.scheme.lower() != "https" or not hostname:
+            continue
+        display_url = url.replace("(", "%28").replace(")", "%29")
+        if len(display_url) > 700:
+            continue
+
+        duplicate = False
+        for existing_url in seen_urls:
+            try:
+                normalized, identity = normalize_music_url(url)
+                existing_normalized, existing_identity = normalize_music_url(existing_url)
+            except ValueError:
+                normalized, identity = url, None
+                existing_normalized, existing_identity = existing_url, None
+            if identity and existing_identity:
+                duplicate = identity == existing_identity
+            else:
+                duplicate = normalized.casefold() == existing_normalized.casefold()
+            if duplicate:
+                break
+        if not duplicate:
+            seen_urls.append(url)
+            links.append((label, display_url))
+    return links
+
+
 def is_duplicate_submission(submissions, identity=None, normalized_url=None):
     for song in submissions:
         if identity and song.get("identity") == identity:

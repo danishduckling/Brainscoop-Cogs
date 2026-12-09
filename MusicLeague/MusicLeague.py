@@ -1,11 +1,12 @@
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO
-from urllib.parse import urlsplit
+from typing import Dict, Optional
+from urllib.parse import quote_plus, urlsplit
 
-import discord
 import aiohttp
+import discord
 import pytz
 from discord.ext import tasks
 from red_commons.logging import getLogger
@@ -15,6 +16,7 @@ from redbot.core.utils.chat_formatting import pagify
 from .logic import (
     cast_vote,
     get_prompt_target_week,
+    get_playlist_links,
     get_round_scores,
     get_round_winners,
     get_week_start_and_phase,
@@ -42,13 +44,24 @@ class MusicLeague(commands.Cog):
         )
 
     async def cog_load(self):
+        if self._components_v2_available():
+            LOGGER.info(
+                "Music League playlist Components V2 is enabled with discord.py %s",
+                getattr(discord, "__version__", "unknown"),
+            )
+        else:
+            LOGGER.error(
+                "Music League playlist announcements require discord.py 2.6.0+ "
+                "Components V2 APIs; found discord.py %s. No embed fallback will be used.",
+                getattr(discord, "__version__", "unknown"),
+            )
         self.weekly_schedule.start()
 
     async def cog_unload(self):
         self.weekly_schedule.cancel()
 
-    async def _lookup_track(self, guild, original_url, normalized_url, identity):
-        cache_key = identity or normalized_url
+    async def _lookup_track(self, guild, normalized_url, identity):
+        cache_key = f"metadata-v2:{identity or normalized_url}"
         guild_config = self.config.guild(guild)
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
@@ -58,223 +71,500 @@ class MusicLeague(commands.Cog):
             if expires_at > now:
                 return cached.get("value")
 
-        value = None
+        value: Dict[str, Optional[str]] = {
+            "title": None,
+            "artist": None,
+            "album": None,
+            "artwork_url": None,
+            "spotify_url": None,
+            "youtube_music_url": None,
+            "spotify_search_url": None,
+            "youtube_music_search_url": None,
+        }
+        endpoint = None
+        params = {}
+        if identity and identity.startswith("youtube:"):
+            video_id = identity.split(":", 1)[1]
+            source_url = f"https://www.youtube.com/watch?v={video_id}"
+            endpoint = "https://www.youtube.com/oembed"
+            params.update(format="json", url=source_url)
+            value["youtube_music_url"] = normalized_url
+        elif identity and identity.startswith("spotify:"):
+            endpoint = "https://open.spotify.com/oembed"
+            params.update(url=normalized_url)
+            value["spotify_url"] = normalized_url
+        else:
+            try:
+                host = urlsplit(normalized_url).hostname or ""
+            except ValueError:
+                host = ""
+            if "soundcloud.com" in host:
+                endpoint = "https://soundcloud.com/oembed"
+                params.update(format="json", url=normalized_url)
+
         timeout = aiohttp.ClientTimeout(total=6)
+        if endpoint is not None:
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(endpoint, params=params) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            value["title"] = data.get("title")
+                            value["artist"] = data.get("author_name")
+                            artwork_url = data.get("thumbnail_url")
+                            if self._is_https_url(artwork_url):
+                                value["artwork_url"] = artwork_url
+                        else:
+                            LOGGER.warning(
+                                "Track metadata lookup returned HTTP %s for guild %s",
+                                response.status,
+                                guild.id,
+                            )
+            except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
+                LOGGER.warning(
+                    "Track metadata lookup failed for guild %s",
+                    guild.id,
+                    exc_info=True,
+                )
+
+        title = value.get("title")
+        artist = value.get("artist")
+        if title:
+            query = " ".join(part for part in (title, artist) if part)
+            encoded_query = quote_plus(query)
+            value["spotify_search_url"] = (
+                f"https://open.spotify.com/search/{encoded_query}"
+            )
+            if not value["youtube_music_url"]:
+                value["youtube_music_search_url"] = (
+                    f"https://music.youtube.com/search?q={encoded_query}"
+                )
+
+        has_result = any(value.values())
+        has_metadata = bool(value.get("title") or value.get("artist"))
+        expires_at = now + (24 * 60 * 60 if has_metadata else 60 * 10)
+        async with guild_config.lookup_cache() as cache:
+            cache[cache_key] = {
+                "expires_at": expires_at,
+                "value": value if has_result else None,
+            }
+        return value if has_result else None
+
+    @staticmethod
+    def _is_https_url(url):
+        if not isinstance(url, str):
+            return False
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(
-                    "https://api.song.link/v1-alpha.1/links",
-                    params={"url": normalized_url},
-                ) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        entities = data.get("entitiesByUniqueId", {})
-                        entity = None
-                        entity_identity = None
-                        for entity_key, candidate in entities.items():
-                            if candidate.get("type") == "song":
-                                entity = candidate
-                                entity_identity = entity_key
-                                break
-                        links = data.get("linksByPlatform", {})
-                        spotify = links.get("spotify", {}).get("url")
-                        youtube_music = links.get("youtubeMusic", {}).get("url")
-                        if not youtube_music:
-                            youtube_music = links.get("youtube", {}).get("url")
-                        value = {
-                            "title": entity.get("title") if entity else None,
-                            "artist": entity.get("artistName") if entity else None,
-                            "album": entity.get("albumName") if entity else None,
-                            "spotify_url": spotify,
-                            "youtube_music_url": youtube_music,
-                            "verified": bool(entity),
-                            "identity": entity_identity,
-                        }
-        except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
-            LOGGER.warning(
-                "Unauthenticated track lookup failed for guild %s URL %s",
-                guild.id,
-                original_url,
+            parsed = urlsplit(url)
+            hostname = parsed.hostname
+        except ValueError:
+            return False
+        return (
+            parsed.scheme.lower() == "https"
+            and bool(hostname)
+            and len(url) <= 2048
+            and "\r" not in url
+            and "\n" not in url
+        )
+
+    async def _enrich_submissions(self, guild, submissions):
+        for song in submissions:
+            original_url = song.get("original_url") or song.get("url")
+            if not original_url:
+                continue
+            try:
+                normalized_url, identity = normalize_music_url(original_url)
+            except ValueError:
+                LOGGER.warning("Skipping malformed stored Music League URL")
+                continue
+            metadata = await self._lookup_track(
+                guild,
+                normalized_url,
+                identity,
+            )
+            if not metadata:
+                continue
+            if metadata.get("title"):
+                song["title"] = metadata["title"]
+            if metadata.get("artist"):
+                song["artist"] = metadata["artist"]
+            if metadata.get("album"):
+                song["album"] = metadata["album"]
+            artwork_url = metadata.get("artwork_url")
+            if self._is_https_url(artwork_url):
+                song["artwork_url"] = artwork_url
+            if identity and identity.startswith("youtube:"):
+                song["platform"] = "youtube"
+            elif identity and identity.startswith("spotify:"):
+                song["platform"] = "spotify"
+            for key in (
+                "spotify_url",
+                "youtube_music_url",
+                "artwork_url",
+                "spotify_search_url",
+                "youtube_music_search_url",
+            ):
+                if metadata.get(key):
+                    song[key] = metadata[key]
+            song["normalized_url"] = normalized_url
+
+    @staticmethod
+    def _components_v2_available():
+        return all(
+            hasattr(discord.ui, name)
+            for name in (
+                "LayoutView",
+                "Container",
+                "Section",
+                "TextDisplay",
+                "Thumbnail",
+                "Separator",
+            )
+        )
+
+    @staticmethod
+    def _component_tree_count(component):
+        count = 1
+        for child in getattr(component, "children", ()):
+            count += MusicLeague._component_tree_count(child)
+        accessory = getattr(component, "accessory", None)
+        if accessory is not None:
+            count += MusicLeague._component_tree_count(accessory)
+        return count
+
+    @staticmethod
+    def _get_voting_deadline(week_start, timezone_name):
+        timezone = pytz.timezone(timezone_name)
+        deadline_date = date.fromisoformat(week_start) + timedelta(days=7)
+        return timezone.localize(datetime.combine(deadline_date, datetime.min.time()))
+
+    def _playlist_link_labels(self, song):
+        return get_playlist_links(song)
+
+    def _submission_component_text(self, number, song):
+        raw_title = str(song.get("title") or "Unknown title")
+        raw_title = raw_title.replace("\r", " ").replace("\n", " ")[:200]
+        title = discord.utils.escape_markdown(raw_title)
+        lines = [f"### {number:02d} · {title}"]
+        artist = song.get("artist")
+        if artist:
+            artist = str(artist).replace("\r", " ").replace("\n", " ")[:200]
+            lines.append(discord.utils.escape_markdown(artist))
+        album = song.get("album")
+        if album:
+            album = str(album).replace("\r", " ").replace("\n", " ")[:150]
+            lines.append(f"*{discord.utils.escape_markdown(album)}*")
+        links = self._playlist_link_labels(song)
+        if links:
+            formatted_links = (
+                f"[{label}]({url.replace('(', '%28').replace(')', '%29')})"
+                for label, url in links
+            )
+            lines.append(" · ".join(formatted_links))
+        return "\n".join(lines)
+
+    def _playlist_layout_views(
+        self,
+        week_start,
+        submissions,
+        prompt,
+        deadline,
+        notification_role=None,
+    ):
+        if not self._components_v2_available():
+            raise RuntimeError(
+                "Music League Components V2 requires discord.py 2.6.0 or newer."
             )
 
-        expires_at = now + (24 * 60 * 60 if value else 60 * 10)
-        async with guild_config.lookup_cache() as cache:
-            cache[cache_key] = {"expires_at": expires_at, "value": value}
-        return value
-
-    def _playlist_embeds(self, week_start, submissions, prompt=None):
-        embeds = []
-        page_entries = []
-        page_length = 0
-        prompt_header = (
-            f"**Prompt:** {discord.utils.escape_markdown(str(prompt))}\n\n"
-            if prompt
-            else ""
+        accent = discord.Colour.from_rgb(139, 92, 246)
+        theme = discord.utils.escape_markdown(
+            str(prompt).replace("\r", " ").replace("\n", " ")[:250]
+        ) if prompt else "Weekly playlist"
+        deadline_long = discord.utils.format_dt(deadline, style="f")
+        deadline_relative = discord.utils.format_dt(deadline, style="R")
+        header_lines = [
+            f"## 🎵 Music League · Week of {week_start} · Voting is now open!",
+            f"### This week's playlist: **{theme}**",
+            (
+                f"**{len(submissions)} submissions** · "
+                f"Voting ends {deadline_long}"
+            ),
+        ]
+        if notification_role:
+            header_lines.append(notification_role)
+        header_text = "\n".join(header_lines)
+        footer_text = (
+            f"⌛ Voting ends **{deadline_relative}** · "
+            "Listen to all submissions and cast your vote.\n"
+            "♫ **Music League**"
         )
-        for index, song in enumerate(submissions, start=1):
-            title = discord.utils.escape_markdown(str(song.get("title") or "Unknown title"))
-            artist = song.get("artist")
-            album = song.get("album")
-            original_url = song.get("original_url") or song.get("url")
-            normalized_url = song.get("normalized_url") or original_url
-            lines = [f"**{index:02d}. {title}**"]
-            if artist:
-                lines.append(f"- Artist: {discord.utils.escape_markdown(str(artist))}")
-            if album:
-                lines.append(f"- Album: {discord.utils.escape_markdown(str(album))}")
+        max_page_text = 4000 - len(header_text) - len(footer_text) - 16
+        pages = []
+        current_page = []
+        current_page_length = 0
+        for number, song in enumerate(submissions, start=1):
+            entry_text = self._submission_component_text(number, song)
+            if current_page and (
+                len(current_page) >= 10
+                or current_page_length + len(entry_text) > max_page_text
+            ):
+                pages.append(current_page)
+                current_page = []
+                current_page_length = 0
+            if len(entry_text) > max_page_text:
+                raise RuntimeError(
+                    f"Submission {number} is too long to fit in a playlist message."
+                )
+            current_page.append((number, song, entry_text))
+            current_page_length += len(entry_text)
+        if current_page:
+            pages.append(current_page)
+        if not pages:
+            pages = [[]]
+        views = []
 
-            if song.get("platform") == "spotify" and song.get("spotify_url"):
-                lines.append(f"- Spotify: <{song['spotify_url']}>")
-            elif song.get("platform") == "spotify" and original_url:
-                lines.append(f"- Spotify: <{original_url}>")
-            else:
-                if original_url:
-                    lines.append(f"- Original submission: <{original_url}>")
-                if song.get("spotify_url"):
-                    lines.append(f"- Spotify: <{song['spotify_url']}>")
-            if song.get("youtube_music_url"):
-                lines.append(f"- YouTube Music: <{song['youtube_music_url']}>")
-
-            entry = "\n".join(lines)
-            if page_length + len(entry) + 2 > 3800:
-                embeds.append(
-                    discord.Embed(
-                        title=f"Music League Playlist - Week of {week_start}",
-                        description=prompt_header + "\n\n".join(page_entries),
-                        color=discord.Color.blurple(),
+        for page_index, page_submissions in enumerate(pages):
+            view = discord.ui.LayoutView(timeout=None)
+            if page_index == 0:
+                view.add_item(
+                    discord.ui.Container(
+                        discord.ui.TextDisplay(header_text),
+                        discord.ui.Separator(),
+                        accent_colour=accent,
                     )
                 )
-                page_entries = []
-                page_length = 0
-            page_entries.append(entry)
-            page_length += len(entry) + 2
 
-        if page_entries:
-            embeds.append(
-                discord.Embed(
-                    title=f"Music League Playlist - Week of {week_start}",
-                    description=prompt_header + "\n\n".join(page_entries),
-                    color=discord.Color.blurple(),
+            if not page_submissions:
+                view.add_item(
+                    discord.ui.Container(
+                        discord.ui.TextDisplay("No songs were submitted for this round."),
+                        accent_colour=accent,
+                    )
                 )
-            )
-        for page_number, embed in enumerate(embeds, start=1):
-            embed.set_footer(
-                text=f"{len(submissions)} songs • Page {page_number}/{len(embeds)}"
-            )
-        return embeds
 
-    async def _send_playlist(self, ctx, week_start, submissions, prompt=None):
-        embeds = self._playlist_embeds(week_start, submissions, prompt)
-        if not embeds:
+            for group_start in range(0, len(page_submissions), 5):
+                group = page_submissions[group_start : group_start + 5]
+                group_container = discord.ui.Container(accent_colour=accent)
+                for number, song, entry_text in group:
+                    text = discord.ui.TextDisplay(entry_text)
+                    artwork = song.get("artwork_url")
+                    if self._is_https_url(artwork):
+                        section = discord.ui.Section(
+                            text,
+                            accessory=discord.ui.Thumbnail(
+                                media=artwork,
+                                description=(
+                                    f"Artwork for {str(song.get('title', 'track'))[:240]}"
+                                ),
+                            ),
+                        )
+                        group_container.add_item(section)
+                    else:
+                        group_container.add_item(text)
+                view.add_item(group_container)
+
+            if page_index == len(pages) - 1:
+                view.add_item(
+                    discord.ui.Container(
+                        discord.ui.Separator(),
+                        discord.ui.TextDisplay(footer_text),
+                        accent_colour=accent,
+                    )
+                )
+
+            component_count = sum(
+                self._component_tree_count(component)
+                for component in view.children
+            )
+            if component_count > 40:
+                raise RuntimeError(
+                    f"Generated playlist page has {component_count} components "
+                    "(Discord limit: 40)."
+                )
+            if view.content_length() > 4000:
+                raise RuntimeError(
+                    f"Generated playlist page has {view.content_length()} text "
+                    "characters (Discord limit: 4000)."
+                )
+            views.append(view)
+        return views
+
+    async def _send_playlist(
+        self,
+        ctx,
+        week_start,
+        submissions,
+        prompt=None,
+        timezone_name="UTC",
+    ):
+        if not self._components_v2_available():
             await ctx.send(
-                "The Music League playlist for this round is empty.",
+                "Playlist display requires discord.py 2.6.0 or newer with "
+                "Components V2 support. Check the bot's Music League logs.",
                 ephemeral=True,
             )
             return
-        for index, embed in enumerate(embeds):
-            await ctx.send(embed=embed, ephemeral=True)
-
-    async def _publish_playlist(self, guild, channel, week_start, round_data):
-        submissions = round_data.get("submissions", [])
-        embeds = self._playlist_embeds(
-            week_start,
-            submissions,
-            round_data.get("prompt"),
-        )
-        if not embeds:
-            empty_embed = discord.Embed(
-                title=f"Music League Playlist - Week of {week_start}",
-                description="No songs were submitted for this round.",
-                color=discord.Color.blurple(),
+        deadline = self._get_voting_deadline(week_start, timezone_name)
+        try:
+            views = self._playlist_layout_views(
+                week_start,
+                submissions,
+                prompt,
+                deadline,
             )
-            empty_embed.set_footer(text="0 songs")
-            embeds = [empty_embed]
+        except RuntimeError:
+            LOGGER.exception(
+                "Could not build Components V2 playlist for round %s",
+                week_start,
+            )
+            await ctx.send(
+                "The playlist could not be formatted within Discord's component limits.",
+                ephemeral=True,
+            )
+            return
+        for view in views:
+            await ctx.send(
+                view=view,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
+    async def _publish_playlist(
+        self,
+        guild,
+        channel,
+        week_start,
+        round_data,
+        force_new=False,
+    ):
+        submissions = round_data.get("submissions", [])
+        if not self._components_v2_available():
+            LOGGER.error(
+                "Cannot publish Music League playlist: discord.py %s lacks "
+                "Components V2 support (requires discord.py 2.6.0 or newer)",
+                getattr(discord, "__version__", "unknown"),
+            )
+            return False
+
+        await self._enrich_submissions(guild, submissions)
+        guild_config = self.config.guild(guild)
+        timezone_name = await guild_config.timezone()
+        deadline = self._get_voting_deadline(week_start, timezone_name)
         role_id = await self.config.guild(guild).notification_role_id()
         role = guild.get_role(role_id) if role_id is not None else None
+        role_mention = None
+        if role is not None and not round_data.get("voting_announcement_message_id"):
+            role_mention = role.mention
         allowed_mentions = (
             discord.AllowedMentions(roles=[role], everyone=False, users=False)
-            if role is not None
+            if role_mention is not None and role is not None
             else discord.AllowedMentions.none()
         )
-        announcement = (
-            f"Voting is open for the Music League playlist for the week of "
-            f"{week_start}. The playlist is below. Use `/musicleague playlist` "
-            "to view it privately."
-        )
-        if role is not None:
-            announcement = f"{announcement}\n{role.mention}"
-
-        announcement_id = round_data.get("voting_announcement_message_id")
-        if announcement_id:
-            try:
-                announcement_message = await channel.fetch_message(announcement_id)
-            except discord.NotFound:
-                announcement_message = None
-            except (discord.Forbidden, discord.HTTPException):
-                LOGGER.exception(
-                    "Failed to fetch voting announcement for round %s in guild %s",
-                    week_start,
-                    guild.id,
-                )
-                return False
-        else:
-            announcement_message = None
-
         try:
-            if announcement_message is None:
-                announcement_message = await channel.send(
-                    announcement,
-                    allowed_mentions=allowed_mentions,
-                )
-                round_data["voting_announcement_message_id"] = announcement_message.id
-            else:
-                await announcement_message.edit(
-                    content=announcement,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-        except discord.HTTPException:
+            views = self._playlist_layout_views(
+                week_start,
+                submissions,
+                round_data.get("prompt"),
+                deadline,
+                notification_role=role_mention,
+            )
+        except RuntimeError:
             LOGGER.exception(
-                "Failed to post voting announcement for round %s in guild %s",
+                "Could not build Components V2 playlist for round %s in guild %s",
                 week_start,
                 guild.id,
             )
             return False
+        message_ids = [] if force_new else list(
+            round_data.get("playlist_message_ids", [])
+        )
+        announcement_id = round_data.get("voting_announcement_message_id")
+        if (
+            not force_new
+            and announcement_id is not None
+            and announcement_id not in message_ids
+        ):
+            message_ids.insert(0, announcement_id)
+        round_data["playlist_message_ids"] = message_ids
 
-        message_ids = round_data.setdefault("playlist_message_ids", [])
-
-        for index, embed in enumerate(embeds):
+        for index, view in enumerate(views):
             message_id = message_ids[index] if index < len(message_ids) else None
-            if message_id:
+            if message_id and not force_new:
                 try:
                     message = await channel.fetch_message(message_id)
-                    await message.edit(
-                        content=None,
-                        embed=embed,
-                        allowed_mentions=discord.AllowedMentions.none(),
+                except discord.NotFound:
+                    message = None
+                except (discord.Forbidden, discord.HTTPException):
+                    LOGGER.exception(
+                        "Failed to fetch playlist message %s for round %s in guild %s",
+                        message_id,
+                        week_start,
+                        guild.id,
                     )
-                    continue
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                    pass
+                    return False
+
+                if message is not None:
+                    try:
+                        await message.edit(
+                            content=None,
+                            embeds=[],
+                            attachments=[],
+                            view=view,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                        continue
+                    except discord.NotFound:
+                        message = None
+                    except (discord.Forbidden, discord.HTTPException):
+                        LOGGER.exception(
+                            "Failed to update playlist message %s for round %s in guild %s",
+                            message_id,
+                            week_start,
+                            guild.id,
+                        )
+                        return False
+
             try:
                 message = await channel.send(
-                    embed=embed,
-                    allowed_mentions=discord.AllowedMentions.none(),
+                    view=view,
+                    allowed_mentions=(
+                        allowed_mentions
+                        if index == 0
+                        else discord.AllowedMentions.none()
+                    ),
                 )
-                if index < len(message_ids):
-                    message_ids[index] = message.id
-                else:
-                    message_ids.append(message.id)
             except discord.HTTPException:
                 LOGGER.exception(
-                    "Failed to publish playlist for round %s in guild %s",
+                    "Failed to publish playlist page %s for round %s in guild %s",
+                    index + 1,
                     week_start,
                     guild.id,
                 )
                 return False
+            if index < len(message_ids):
+                message_ids[index] = message.id
+            else:
+                message_ids.append(message.id)
 
-        if len(message_ids) > len(embeds):
-            del message_ids[len(embeds):]
+        if not force_new and len(message_ids) > len(views):
+            stale_ids = message_ids[len(views):]
+            for message_id in stale_ids:
+                try:
+                    old_message = await channel.fetch_message(message_id)
+                    await old_message.delete()
+                except discord.NotFound:
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    LOGGER.exception(
+                        "Failed to remove stale playlist message %s in guild %s",
+                        message_id,
+                        guild.id,
+                    )
+                    return False
+            del message_ids[len(views):]
+
+        if message_ids:
+            round_data["voting_announcement_message_id"] = message_ids[0]
         round_data["playlist_published"] = True
         return True
 
@@ -409,6 +699,7 @@ class MusicLeague(commands.Cog):
                     channel,
                     week_start,
                     rounds[week_start],
+                    force_new=force_phase is not None,
                 )
             if not published:
                 return False
@@ -634,13 +925,14 @@ class MusicLeague(commands.Cog):
             return
 
         url = url.strip()
+        parsed_url = None
         try:
             parsed_url = urlsplit(url)
             valid_url = parsed_url.scheme.lower() in {"http", "https"} and bool(parsed_url.hostname)
         except ValueError:
             valid_url = False
 
-        if not valid_url:
+        if not valid_url or parsed_url is None:
             await ctx.send(
                 "Enter a full HTTP or HTTPS link to the song.",
                 ephemeral=ctx.interaction is not None,
@@ -668,7 +960,6 @@ class MusicLeague(commands.Cog):
 
         metadata = await self._lookup_track(
             ctx.guild,
-            url,
             normalized_url,
             identity,
         )
@@ -676,16 +967,22 @@ class MusicLeague(commands.Cog):
             identified_title = metadata.get("title")
             identified_artist = metadata.get("artist")
             identified_album = metadata.get("album")
+            artwork_url = metadata.get("artwork_url")
             spotify_url = metadata.get("spotify_url")
             youtube_music_url = metadata.get("youtube_music_url")
+            spotify_search_url = metadata.get("spotify_search_url")
+            youtube_music_search_url = metadata.get("youtube_music_search_url")
             if metadata.get("identity"):
                 identity = f"track:{metadata['identity']}"
         else:
             identified_title = None
             identified_artist = None
             identified_album = None
+            artwork_url = None
             spotify_url = None
             youtube_music_url = None
+            spotify_search_url = None
+            youtube_music_search_url = None
 
         fallback_title = "Unknown track"
         if parsed_url.hostname:
@@ -732,8 +1029,11 @@ class MusicLeague(commands.Cog):
                 "platform": platform,
                 "artist": identified_artist,
                 "album": identified_album,
+                "artwork_url": artwork_url,
                 "spotify_url": spotify_url,
                 "youtube_music_url": youtube_music_url,
+                "spotify_search_url": spotify_search_url,
+                "youtube_music_search_url": youtube_music_search_url,
             }
             if existing is None:
                 submissions.append(song_data)
@@ -747,7 +1047,7 @@ class MusicLeague(commands.Cog):
     @musicleague.command()
     async def playlist(self, ctx):
         """Show the current playlist during the voting phase."""
-        week_start, phase, _ = await self._get_weekly_state(ctx.guild)
+        week_start, phase, timezone_name = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
             await ctx.send(
                 "This playlist will be available when voting opens on Wednesday.",
@@ -755,19 +1055,18 @@ class MusicLeague(commands.Cog):
             )
             return
 
-        rounds = await self.config.guild(ctx.guild).rounds()
-        submissions = rounds[week_start]["submissions"]
-        if not submissions:
-            await ctx.send(
-                "The Music League playlist for this week is empty.",
-                ephemeral=ctx.interaction is not None,
-            )
-            return
+        guild_config = self.config.guild(ctx.guild)
+        async with guild_config.rounds() as rounds:
+            current_round = rounds[week_start]
+            submissions = current_round["submissions"]
+            await self._enrich_submissions(ctx.guild, submissions)
+            prompt = current_round.get("prompt")
         await self._send_playlist(
             ctx,
             week_start,
             submissions,
-            rounds[week_start].get("prompt"),
+            prompt,
+            timezone_name,
         )
 
     @musicleague.command()

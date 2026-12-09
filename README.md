@@ -24,11 +24,16 @@ To install the modified ExtendedModLog cog instead:
 The repository does not need to be listed in Red's public index to be added by
 its Git URL.
 
+The Music League voting announcement uses Discord Components V2 through
+discord.py's `LayoutView` API, which was added in discord.py 2.6.0. Red installs
+may bundle a different discord.py version; Music League logs an explicit error
+and does not fall back to embeds if the required component API is unavailable.
+
 ## Cogs
 
 | Package | Status | Notes |
 | --- | --- | --- |
-| `MusicLeague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists are privacy-preserving embeds, automatically published at voting open, and checked with unauthenticated public metadata lookups. The schedule defaults to UTC. |
+| `MusicLeague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with unauthenticated public metadata lookups. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Modified from [TrustyJAID/Trusty-cogs](https://github.com/TrustyJAID/Trusty-cogs/tree/master/extendedmodlog). The upstream authors and license are retained. |
 
 Installing a cog does not mean it is feature-complete. Check its cog information

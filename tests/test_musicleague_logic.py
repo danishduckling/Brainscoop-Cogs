@@ -3,6 +3,7 @@ from datetime import date
 
 from MusicLeague.logic import (
     cast_vote,
+    get_playlist_links,
     get_prompt_target_week,
     get_round_scores,
     get_round_winners,
@@ -87,6 +88,42 @@ class URLNormalizationTests(unittest.TestCase):
                 identity="track:other",
                 normalized_url="https://open.spotify.com/track/track123",
             )
+        )
+
+    def test_playlist_links_omit_original_when_it_duplicates_a_platform_link(self):
+        spotify_song = {
+            "platform": "spotify",
+            "original_url": "https://open.spotify.com/track/abc123?si=tracking",
+            "normalized_url": "https://open.spotify.com/track/abc123",
+        }
+        youtube_song = {
+            "platform": "youtube",
+            "original_url": "https://youtu.be/video123",
+            "normalized_url": "https://music.youtube.com/watch?v=video123",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+        }
+
+        self.assertEqual(
+            get_playlist_links(spotify_song),
+            [("Spotify", "https://open.spotify.com/track/abc123?si=tracking")],
+        )
+        self.assertEqual(
+            get_playlist_links(youtube_song),
+            [("YouTube", "https://music.youtube.com/watch?v=video123")],
+        )
+
+    def test_playlist_links_keep_distinct_original_and_skip_non_https_links(self):
+        song = {
+            "original_url": "https://soundcloud.com/artist/song",
+            "spotify_url": "https://open.spotify.com/track/abc123",
+            "youtube_music_url": "http://music.youtube.com/watch?v=video123",
+        }
+        self.assertEqual(
+            get_playlist_links(song),
+            [
+                ("Spotify", "https://open.spotify.com/track/abc123"),
+                ("Original", "https://soundcloud.com/artist/song"),
+            ],
         )
 
 
