@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 import re
 
 
@@ -82,6 +82,116 @@ def normalize_track_identity(title, artist=None, album=None, duration=None):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def sanitize_resolver_url(url):
+    parsed = urlsplit(url)
+    sensitive_keys = {
+        "access_token",
+        "api_key",
+        "auth",
+        "authorization",
+        "key",
+        "password",
+        "secret",
+        "session",
+        "share_token",
+        "sig",
+        "signature",
+        "token",
+    }
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in sensitive_keys
+        and not key.lower().endswith(("_token", "_secret"))
+    ]
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query), "")
+    )
+
+
+def get_songlink_metadata(payload):
+    if not isinstance(payload, dict):
+        return {}
+
+    entities = payload.get("entitiesByUniqueId")
+    if not isinstance(entities, dict):
+        entities = {}
+    entity = entities.get(payload.get("entityUniqueId"))
+    if not isinstance(entity, dict):
+        entity = next(
+            (
+                candidate
+                for candidate in entities.values()
+                if isinstance(candidate, dict) and candidate.get("type") == "song"
+            ),
+            {},
+        )
+
+    links_by_platform = payload.get("linksByPlatform")
+    if not isinstance(links_by_platform, dict):
+        links_by_platform = {}
+
+    def platform_url(platform, allowed_hosts):
+        entry = links_by_platform.get(platform)
+        if not isinstance(entry, dict):
+            return None
+        url = entry.get("url")
+        if not isinstance(url, str):
+            return None
+        try:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+        except ValueError:
+            return None
+        if (
+            parsed.scheme.lower() != "https"
+            or not any(
+                host == allowed or host.endswith(f".{allowed}")
+                for allowed in allowed_hosts
+            )
+            or len(url) > 2048
+        ):
+            return None
+        return url
+
+    result = {
+        "title": entity.get("title"),
+        "artist": entity.get("artistName"),
+        "album": entity.get("albumName"),
+        "artwork_url": entity.get("thumbnailUrl"),
+        "spotify_url": platform_url("spotify", ("spotify.com",)),
+        "youtube_music_url": platform_url("youtubeMusic", ("music.youtube.com",)),
+    }
+    return {key: value for key, value in result.items() if value}
+
+
+def build_track_search_links(title, artist=None):
+    clean_title = str(title or "").strip()
+    clean_title = re.sub(
+        r"\s*[\[(]\s*(?:official\s+(?:(?:music\s+)?video|audio)|lyrics?|visuali[sz]er)\b.*$",
+        "",
+        clean_title,
+        flags=re.IGNORECASE,
+    )
+    clean_title = re.sub(
+        r"\s*[-–—]\s*(?:official\s+(?:music\s+)?video|official\s+audio|lyrics?)\b.*$",
+        "",
+        clean_title,
+        flags=re.IGNORECASE,
+    )
+    clean_artist = str(artist or "").strip()
+    query = " ".join(part for part in (clean_title, clean_artist) if part)
+    if not query:
+        return {}
+    encoded_query = quote_plus(query)
+    return {
+        "spotify_search_url": f"https://open.spotify.com/search/{encoded_query}",
+        "youtube_music_search_url": (
+            f"https://music.youtube.com/search?q={encoded_query}"
+        ),
+    }
+
+
 def get_playlist_links(song):
     original_url = song.get("original_url") or song.get("url")
     normalized_url = song.get("normalized_url") or song.get("url") or original_url
@@ -93,23 +203,33 @@ def get_playlist_links(song):
     if not platform and original_identity:
         if original_identity.startswith("spotify:"):
             platform = "spotify"
-        elif original_identity.startswith("youtube:"):
-            platform = "youtube"
 
     spotify_url = song.get("spotify_url")
     if not spotify_url and platform == "spotify":
         spotify_url = original_url or normalized_url
-    youtube_url = song.get("youtube_music_url")
-    if not youtube_url and platform == "youtube":
-        youtube_url = normalized_url or original_url
+    youtube_music_url = song.get("youtube_music_url")
+    if not youtube_music_url and original_url:
+        try:
+            original_host = (urlsplit(original_url).hostname or "").lower()
+        except ValueError:
+            original_host = ""
+        if original_host == "music.youtube.com":
+            youtube_music_url = normalized_url or original_url
 
     links = []
     seen_urls = []
-    for label, url in (
+    candidates = [
         ("Spotify", spotify_url),
-        ("YouTube", youtube_url),
-        ("Original", original_url),
-    ):
+        ("YouTube Music", youtube_music_url),
+    ]
+    if not spotify_url:
+        candidates.append(("Spotify Search", song.get("spotify_search_url")))
+    if not youtube_music_url:
+        candidates.append(
+            ("YouTube Music Search", song.get("youtube_music_search_url"))
+        )
+    candidates.append(("Original", original_url))
+    for label, url in candidates:
         if not isinstance(url, str) or any(character.isspace() for character in url):
             continue
         try:

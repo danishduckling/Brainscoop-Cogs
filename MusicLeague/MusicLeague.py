@@ -1,9 +1,11 @@
+import asyncio
 import json
+import os
 import time
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Dict, Optional
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import urlsplit
 
 import aiohttp
 import discord
@@ -14,15 +16,18 @@ from redbot.core import Config, commands
 from redbot.core.utils.chat_formatting import pagify
 
 from .logic import (
+    build_track_search_links,
     cast_vote,
     get_prompt_target_week,
     get_playlist_links,
     get_round_scores,
     get_round_winners,
+    get_songlink_metadata,
     get_week_start_and_phase,
     is_duplicate_submission,
     normalize_music_url,
     remove_vote,
+    sanitize_resolver_url,
 )
 
 LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
@@ -55,13 +60,49 @@ class MusicLeague(commands.Cog):
                 "Components V2 APIs; found discord.py %s. No embed fallback will be used.",
                 getattr(discord, "__version__", "unknown"),
             )
+        if not os.getenv("MUSICLEAGUE_SONGLINK_API_KEY", "").strip():
+            LOGGER.warning(
+                "Exact cross-platform track matching is disabled because "
+                "MUSICLEAGUE_SONGLINK_API_KEY is not configured; platform search "
+                "links will be used when metadata is available."
+            )
         self.weekly_schedule.start()
 
     async def cog_unload(self):
         self.weekly_schedule.cancel()
 
+    async def _lookup_cross_platform_track(self, guild, normalized_url, api_key):
+        try:
+            timeout = aiohttp.ClientTimeout(total=6)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(
+                    "https://api.song.link/v1-alpha.1/links",
+                    params={
+                        "url": sanitize_resolver_url(normalized_url),
+                        "key": api_key,
+                    },
+                ) as response:
+                    if response.status == 200:
+                        return get_songlink_metadata(await response.json())
+                    if response.status not in {404, 422}:
+                        LOGGER.warning(
+                            "Cross-platform track resolution returned HTTP %s "
+                            "for guild %s",
+                            response.status,
+                            guild.id,
+                        )
+        except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
+            LOGGER.warning(
+                "Cross-platform track resolution failed for guild %s",
+                guild.id,
+                exc_info=True,
+            )
+        return {}
+
     async def _lookup_track(self, guild, normalized_url, identity):
-        cache_key = f"metadata-v2:{identity or normalized_url}"
+        api_key = os.getenv("MUSICLEAGUE_SONGLINK_API_KEY", "").strip()
+        resolver_mode = "songlink" if api_key else "search"
+        cache_key = f"metadata-v3:{resolver_mode}:{identity or normalized_url}"
         guild_config = self.config.guild(guild)
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
@@ -81,6 +122,13 @@ class MusicLeague(commands.Cog):
             "spotify_search_url": None,
             "youtube_music_search_url": None,
         }
+        resolver_task = (
+            asyncio.create_task(
+                self._lookup_cross_platform_track(guild, normalized_url, api_key)
+            )
+            if api_key
+            else None
+        )
         endpoint = None
         params = {}
         if identity and identity.startswith("youtube:"):
@@ -88,7 +136,6 @@ class MusicLeague(commands.Cog):
             source_url = f"https://www.youtube.com/watch?v={video_id}"
             endpoint = "https://www.youtube.com/oembed"
             params.update(format="json", url=source_url)
-            value["youtube_music_url"] = normalized_url
         elif identity and identity.startswith("spotify:"):
             endpoint = "https://open.spotify.com/oembed"
             params.update(url=normalized_url)
@@ -127,22 +174,29 @@ class MusicLeague(commands.Cog):
                     exc_info=True,
                 )
 
+        if resolver_task is not None:
+            linked_metadata = await resolver_task
+            for key, metadata_value in linked_metadata.items():
+                if key == "artwork_url" and not self._is_https_url(metadata_value):
+                    continue
+                value[key] = metadata_value
+
         title = value.get("title")
         artist = value.get("artist")
         if title:
-            query = " ".join(part for part in (title, artist) if part)
-            encoded_query = quote_plus(query)
-            value["spotify_search_url"] = (
-                f"https://open.spotify.com/search/{encoded_query}"
-            )
-            if not value["youtube_music_url"]:
-                value["youtube_music_search_url"] = (
-                    f"https://music.youtube.com/search?q={encoded_query}"
-                )
+            value.update(build_track_search_links(title, artist))
 
         has_result = any(value.values())
         has_metadata = bool(value.get("title") or value.get("artist"))
-        expires_at = now + (24 * 60 * 60 if has_metadata else 60 * 10)
+        has_platform_matches = bool(
+            value.get("spotify_url") and value.get("youtube_music_url")
+        )
+        cache_lifetime = (
+            24 * 60 * 60
+            if has_metadata and (not api_key or has_platform_matches)
+            else 60 * 10
+        )
+        expires_at = now + cache_lifetime
         async with guild_config.lookup_cache() as cache:
             cache[cache_key] = {
                 "expires_at": expires_at,
@@ -177,6 +231,10 @@ class MusicLeague(commands.Cog):
             except ValueError:
                 LOGGER.warning("Skipping malformed stored Music League URL")
                 continue
+            if identity and identity.startswith("youtube:"):
+                song["youtube_music_url"] = None
+            song["spotify_search_url"] = None
+            song["youtube_music_search_url"] = None
             metadata = await self._lookup_track(
                 guild,
                 normalized_url,
@@ -191,8 +249,9 @@ class MusicLeague(commands.Cog):
             if metadata.get("album"):
                 song["album"] = metadata["album"]
             artwork_url = metadata.get("artwork_url")
-            if self._is_https_url(artwork_url):
-                song["artwork_url"] = artwork_url
+            song["artwork_url"] = (
+                artwork_url if self._is_https_url(artwork_url) else None
+            )
             if identity and identity.startswith("youtube:"):
                 song["platform"] = "youtube"
             elif identity and identity.startswith("spotify:"):
@@ -200,12 +259,10 @@ class MusicLeague(commands.Cog):
             for key in (
                 "spotify_url",
                 "youtube_music_url",
-                "artwork_url",
                 "spotify_search_url",
                 "youtube_music_search_url",
             ):
-                if metadata.get(key):
-                    song[key] = metadata[key]
+                song[key] = metadata.get(key)
             song["normalized_url"] = normalized_url
 
     @staticmethod

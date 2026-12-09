@@ -4,7 +4,7 @@
     "end_user_data_statement": "This cog stores submitters' and voters' Discord user IDs, song titles, music links, vote allocations, and winning prompt suggestions in the server's weekly playlists. The data is included in user data exports and removed through Red's user data deletion process.",
     "hidden": false,
     "disabled": false,
-    "install_msg": "Thanks for installing MusicLeague. Admins can set the schedule time zone with `/musicleague timezone`, announcement channel with `/musicleague channel`, and notification role with `/musicleague notifyrole`. Use `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt` to play.",
+    "install_msg": "Thanks for installing MusicLeague. For exact Spotify and YouTube Music cross-links, configure an allowlisted Song.link API key in the bot process environment as MUSICLEAGUE_SONGLINK_API_KEY. Without one, track metadata uses platform search links when available. Admins can set the schedule time zone with `/musicleague timezone`, announcement channel with `/musicleague channel`, and notification role with `/musicleague notifyrole`. Use `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt` to play.",
     "min_bot_version": "3.5.0",
     "name": "MusicLeague",
     "requirements": ["pytz", "aiohttp"],

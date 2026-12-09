@@ -2,16 +2,19 @@ import unittest
 from datetime import date
 
 from MusicLeague.logic import (
+    build_track_search_links,
     cast_vote,
     get_playlist_links,
     get_prompt_target_week,
     get_round_scores,
     get_round_winners,
+    get_songlink_metadata,
     get_week_start_and_phase,
     is_duplicate_submission,
     normalize_music_url,
     normalize_track_identity,
     remove_vote,
+    sanitize_resolver_url,
 )
 
 
@@ -109,7 +112,27 @@ class URLNormalizationTests(unittest.TestCase):
         )
         self.assertEqual(
             get_playlist_links(youtube_song),
-            [("YouTube", "https://music.youtube.com/watch?v=video123")],
+            [("YouTube Music", "https://music.youtube.com/watch?v=video123")],
+        )
+
+    def test_playlist_links_include_search_fallbacks_when_platform_matches_are_missing(self):
+        song = {
+            "title": "Never Gonna Give You Up",
+            "artist": "Rick Astley",
+            "platform": "youtube",
+            "original_url": "https://youtu.be/video123",
+            "normalized_url": "https://music.youtube.com/watch?v=video123",
+            "spotify_search_url": "https://open.spotify.com/search/Never+Gonna+Give+You+Up+Rick+Astley",
+            "youtube_music_search_url": "https://music.youtube.com/search?q=Never+Gonna+Give+You+Up+Rick+Astley",
+        }
+
+        self.assertEqual(
+            get_playlist_links(song),
+            [
+                ("Spotify Search", song["spotify_search_url"]),
+                ("YouTube Music Search", song["youtube_music_search_url"]),
+                ("Original", song["original_url"]),
+            ],
         )
 
     def test_playlist_links_keep_distinct_original_and_skip_non_https_links(self):
@@ -124,6 +147,66 @@ class URLNormalizationTests(unittest.TestCase):
                 ("Spotify", "https://open.spotify.com/track/abc123"),
                 ("Original", "https://soundcloud.com/artist/song"),
             ],
+        )
+
+    def test_songlink_metadata_prefers_youtube_music_and_rejects_bad_provider_urls(self):
+        payload = {
+            "entityUniqueId": "SPOTIFY_SONG::track123",
+            "entitiesByUniqueId": {
+                "SPOTIFY_SONG::track123": {
+                    "type": "song",
+                    "title": "Track",
+                    "artistName": "Artist",
+                    "albumName": "Album",
+                    "thumbnailUrl": "https://i.scdn.co/image/art",
+                }
+            },
+            "linksByPlatform": {
+                "spotify": {"url": "https://open.spotify.com/track/track123"},
+                "youtubeMusic": {
+                    "url": "https://music.youtube.com/watch?v=music123"
+                },
+                "youtube": {"url": "https://www.youtube.com/watch?v=video123"},
+                "appleMusic": {"url": "javascript:alert(1)"},
+            },
+        }
+
+        self.assertEqual(
+            get_songlink_metadata(payload),
+            {
+                "title": "Track",
+                "artist": "Artist",
+                "album": "Album",
+                "artwork_url": "https://i.scdn.co/image/art",
+                "spotify_url": "https://open.spotify.com/track/track123",
+                "youtube_music_url": "https://music.youtube.com/watch?v=music123",
+            },
+        )
+
+    def test_search_links_remove_video_suffixes_and_include_artist(self):
+        self.assertEqual(
+            build_track_search_links(
+                "Never Gonna Give You Up (Official Video) (4K Remaster)",
+                "Rick Astley",
+            ),
+            {
+                "spotify_search_url": (
+                    "https://open.spotify.com/search/"
+                    "Never+Gonna+Give+You+Up+Rick+Astley"
+                ),
+                "youtube_music_search_url": (
+                    "https://music.youtube.com/search?q="
+                    "Never+Gonna+Give+You+Up+Rick+Astley"
+                ),
+            },
+        )
+
+    def test_resolver_url_drops_credentials_from_query_strings(self):
+        self.assertEqual(
+            sanitize_resolver_url(
+                "https://soundcloud.com/artist/track?token=private&si=tracking"
+            ),
+            "https://soundcloud.com/artist/track?si=tracking",
         )
 
 
