@@ -34,11 +34,16 @@ EMBED_ACCENT = discord.Colour.from_rgb(139, 92, 246)
 EMBED_SUCCESS = discord.Colour.from_rgb(66, 186, 120)
 EMBED_WARNING = discord.Colour.from_rgb(242, 170, 61)
 EMBED_ERROR = discord.Colour.from_rgb(222, 82, 82)
+MUSIC_LEAGUE_BANNER_URL = (
+    "https://raw.githubusercontent.com/danishduckling/Brainscoop-Cogs/main/"
+    "MusicLeague/assets/music-league-banner.png"
+)
 
 
 def _music_league_embed(title, description, colour=EMBED_ACCENT):
     embed = discord.Embed(title=title, description=description, colour=colour)
     embed.set_author(name="THE BRAIN SCOOP  ·  MUSIC LEAGUE")
+    embed.set_image(url=MUSIC_LEAGUE_BANNER_URL)
     embed.set_footer(text="A weekly music challenge")
     return embed
 
@@ -633,6 +638,7 @@ class MusicLeague(commands.Cog):
                 "DynamicItem",
                 "Button",
                 "ActionRow",
+                "MediaGallery",
             )
         ) and all(
             hasattr(self.bot, name)
@@ -759,8 +765,25 @@ class MusicLeague(commands.Cog):
         for page_index, page_submissions in enumerate(pages):
             view = discord.ui.LayoutView(timeout=None)
             playlist_container = discord.ui.Container(accent_colour=accent)
+            playlist_container.add_item(
+                discord.ui.MediaGallery().add_item(
+                    media=MUSIC_LEAGUE_BANNER_URL,
+                    description="Music League · weekly song challenge",
+                )
+            )
             if page_index == 0:
                 playlist_container.add_item(discord.ui.TextDisplay(header_text))
+                playlist_container.add_item(discord.ui.Separator())
+            else:
+                playlist_container.add_item(
+                    discord.ui.TextDisplay(
+                        (
+                            "## 🎧 The listening party continues\n"
+                            f"### ✨ This week's theme: **{theme}**\n"
+                            f"Playlist page {page_index + 1} of {len(pages)}"
+                        )
+                    )
+                )
                 playlist_container.add_item(discord.ui.Separator())
 
             if not page_submissions:
@@ -890,7 +913,10 @@ class MusicLeague(commands.Cog):
         current_week_start, phase, _ = await self._get_weekly_state(guild)
         view = None
         if phase != "voting" or current_week_start != week_start:
-            response = "Voting is only open for the current playlist."
+            response = (
+                "## Voting is closed for now\n\n"
+                "This ballot is only live during the current voting round."
+            )
             title = "⏳ Voting is closed"
             colour = EMBED_WARNING
         else:
@@ -904,7 +930,10 @@ class MusicLeague(commands.Cog):
             else:
                 song = submissions[song_number - 1]
                 if str(song["user_id"]) == str(interaction.user.id):
-                    response = "You can't vote for your own submission."
+                    response = (
+                        "## Your song is off limits\n\n"
+                        "Give those points to another entry you love!"
+                    )
                     title = "🙅 Your song is off limits"
                     colour = EMBED_WARNING
                 else:
@@ -957,7 +986,10 @@ class MusicLeague(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         current_week_start, phase, _ = await self._get_weekly_state(guild)
         if phase != "voting" or current_week_start != week_start:
-            response = "Voting is only open for the current playlist."
+            response = (
+                "## Voting is closed for now\n\n"
+                "This ballot is only live during the current voting round."
+            )
             title = "⏳ Voting is closed"
             colour = EMBED_WARNING
         else:
@@ -987,7 +1019,7 @@ class MusicLeague(commands.Cog):
             else:
                 title = "✅ Vote removed" if points is None else "✅ Vote saved"
                 response = (
-                    f"{response}\n\n"
+                    f"### Your ballot is updated\n\n{response}\n\n"
                     "Your ballot stays private until results day. 🎶"
                 )
                 colour = EMBED_SUCCESS
@@ -1316,9 +1348,9 @@ class MusicLeague(commands.Cog):
             ctx,
             "🎵 This week in Music League",
             (
-                f"**Week of {week_start}**\n"
-                f"Current phase: **{phase_description}**\n"
-                f"Schedule time zone: `{timezone_name}`"
+                f"## Week of {week_start}\n\n"
+                f"### Where we're at\n**{phase_description}**\n\n"
+                f"### When rounds change\n`{timezone_name}`"
             ),
             ephemeral=ctx.interaction is not None,
         )
@@ -1381,23 +1413,33 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "🎉 Song added",
-                "You're in! Your song is on this week's lineup. We can't wait "
-                "to hear what everyone brings. 🎧",
+                "### You're in!\n\nYour song is on this week's lineup. We can't "
+                "wait to hear what everyone brings. 🎧",
+                EMBED_SUCCESS,
+            )
+        )
+        await post(
+            _preview_embed(
+                "🔄 Submission updated",
+                "### New pick, new vibes!\n\n"
+                "Your previous song has been replaced.",
                 EMBED_SUCCESS,
             )
         )
         await post(
             _preview_embed(
                 "🎶 Track already played",
-                "Great minds think alike! That track is already in this week's "
-                "lineup. Pick another song so we can keep the mix full of surprises.",
+                "### Great minds think alike!\n\nThat track is already in this "
+                "week's lineup. Pick another song so we can keep the mix full of "
+                "surprises.",
                 EMBED_WARNING,
             )
         )
         await post(
             _preview_embed(
                 "⏳ Submissions are closed",
-                "This round's lineup is locked in—but the fun isn't over. "
+                "### This round's lineup is locked in\n\n"
+                "The fun isn't over. "
                 "Listen in and cast your votes, then bring us a fresh pick next round.",
                 EMBED_WARNING,
             )
@@ -1406,7 +1448,11 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "📅 Playlist coming soon",
-                "The playlist will appear when voting opens on Wednesday.",
+                (
+                    "### The playlist arrives Wednesday\n\n"
+                    "Get your headphones ready—the full lineup appears when "
+                    "voting opens."
+                ),
                 EMBED_WARNING,
             )
         )
@@ -1474,14 +1520,15 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "🙅 Your song is off limits",
-                "You can't vote for your own submission. Give those points to "
-                "another song you love!",
+                "## Your song is off limits\n\n"
+                "Give those points to another entry you love!",
                 EMBED_WARNING,
             )
         )
         await post(
             _preview_embed(
                 "✅ Vote saved",
+                "### Your ballot is updated\n\n"
                 "Vote saved. You have 6/7 points allocated.\n\n"
                 "Your ballot stays private until results day. 🎶",
                 EMBED_SUCCESS,
@@ -1490,6 +1537,7 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "↩️ Vote removed",
+                "### Your ballot is updated\n\n"
                 "Vote removed. You have 6/7 points allocated.\n\n"
                 "Your ballot stays private until results day. 🎶",
                 EMBED_SUCCESS,
@@ -1499,7 +1547,8 @@ class MusicLeague(commands.Cog):
             _preview_embed(
                 "🗳️ Your weekly ballot",
                 (
-                    "You've used **6 / 7 points** so far.\n\n"
+                    "## 6 / 7 points used\n\n"
+                    "### Songs on your ballot\n"
                     "• **Postcards from the Moon** — 3 points\n"
                     "• **A Little More Daylight** — 2 points\n"
                     "• **Dancing Through the Rain** — 1 point"
@@ -1509,15 +1558,19 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "🗳️ Your ballot is empty",
-                "You haven't allocated any points yet.\n\n**0 / 7 points used**",
+                (
+                    "### Ready to spend your points?\n"
+                    "You haven't allocated any yet.\n\n"
+                    "## 0 / 7 points used"
+                ),
                 EMBED_WARNING,
             )
         )
         await post(
             _preview_embed(
                 "🏆 No results yet",
-                "Completed round results will show up here once the first round "
-                "has wrapped.",
+                "### The first round is still underway\n\n"
+                "The leaderboard will land here as soon as the first round wraps.",
                 EMBED_WARNING,
             )
         )
@@ -1541,8 +1594,8 @@ class MusicLeague(commands.Cog):
         await post(
             _preview_embed(
                 "✨ Playlist theme set",
-                f"Your theme is locked in for the week of "
-                f"**{get_prompt_target_week(week_start)}**. "
+                "### Your theme is locked in!\n\n"
+                f"**Week of {get_prompt_target_week(week_start)}**\n\n"
                 "Start thinking about the song that will set the mood!",
                 EMBED_SUCCESS,
             )
@@ -1828,7 +1881,8 @@ class MusicLeague(commands.Cog):
         if phase != "submissions":
             return (
                 "⏳ Submissions are closed",
-                "This round's lineup is locked in—but the fun isn't over. "
+                "### This round's lineup is locked in\n\n"
+                "The fun isn't over. "
                 "Listen in and cast your votes, then bring us a fresh pick next round!",
                 EMBED_WARNING,
             )
@@ -1904,8 +1958,9 @@ class MusicLeague(commands.Cog):
             if duplicate is not None and duplicate["user_id"] != user_id:
                 return (
                     "🎶 Track already played",
-                    "Great minds think alike! That track is already in this week's "
-                    "lineup. Pick another song so we can keep the mix full of surprises.",
+                    "### Great minds think alike!\n\n"
+                    "That track is already in this week's lineup. Pick another "
+                    "song so we can keep the mix full of surprises.",
                     EMBED_WARNING,
                 )
             existing = next(
@@ -1929,13 +1984,17 @@ class MusicLeague(commands.Cog):
             if existing is None:
                 submissions.append(song_data)
                 response = (
-                    "You're in! Your song is on this week's lineup. We can't wait "
-                    "to hear what everyone brings. 🎧"
+                    "### You're in!\n\n"
+                    "Your song is on this week's lineup. We can't wait to hear "
+                    "what everyone brings. 🎧"
                 )
                 title = "🎉 Song added"
             else:
                 existing.update(song_data)
-                response = "New pick, new vibes! Your previous song has been replaced."
+                response = (
+                    "### New pick, new vibes!\n\n"
+                    "Your previous song has been replaced."
+                )
                 title = "🔄 Submission updated"
 
         return title, response, EMBED_SUCCESS
@@ -1974,7 +2033,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "📅 Playlist coming soon",
-                "The playlist will appear when voting opens on Wednesday.",
+                (
+                    "### The playlist arrives Wednesday\n\n"
+                    "Get your headphones ready—the full lineup appears when "
+                    "voting opens."
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
@@ -2006,8 +2069,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "🏆 No results yet",
-                "Completed round results will show up here once the first round "
-                "has wrapped.",
+                (
+                    "### The first round is still underway\n\n"
+                    "The leaderboard will land here as soon as the first round "
+                    "wraps."
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
@@ -2114,9 +2180,9 @@ class MusicLeague(commands.Cog):
                     target_round["prompt"] = prompt
                     target_round["prompt_author_id"] = ctx.author.id
                     response = (
-                        f"Your theme is locked in for the week of "
-                        f"**{target_week_start}**. Start thinking about the song "
-                        "that will set the mood!"
+                        f"### Your theme is locked in!\n\n"
+                        f"**Week of {target_week_start}**\n\n"
+                        "Start thinking about the song that will set the mood!"
                     )
 
         if error is not None:
@@ -2155,7 +2221,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "⏳ Voting is closed",
-                "Voting is only open Wednesday through Saturday.",
+                (
+                    "## The ballot is taking a breather\n\n"
+                    "Voting runs Wednesday through Saturday. Come back when the "
+                    "next round opens!"
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
@@ -2180,7 +2250,7 @@ class MusicLeague(commands.Cog):
             )
         elif response is not None:
             response = (
-                f"{response}\n\n"
+                f"### Your ballot is updated\n\n{response}\n\n"
                 "Your ballot stays private until results day. 🎶"
             )
             await self._send_embed(
@@ -2210,7 +2280,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "⏳ Voting is closed",
-                "Voting is only open Wednesday through Saturday.",
+                (
+                    "## The ballot is taking a breather\n\n"
+                    "Voting runs Wednesday through Saturday. Come back when the "
+                    "next round opens!"
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
@@ -2234,7 +2308,7 @@ class MusicLeague(commands.Cog):
             )
         elif response is not None:
             response = (
-                f"{response}\n\n"
+                f"### Your ballot is updated\n\n{response}\n\n"
                 "Your ballot stays private until results day. 🎶"
             )
             await self._send_embed(
@@ -2264,7 +2338,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "⏳ Voting is closed",
-                "Voting is only open Wednesday through Saturday.",
+                (
+                    "## The ballot is taking a breather\n\n"
+                    "Voting runs Wednesday through Saturday. Come back when the "
+                    "next round opens!"
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=True,
             )
@@ -2280,7 +2358,11 @@ class MusicLeague(commands.Cog):
             await self._send_embed(
                 ctx,
                 "🗳️ Your ballot is empty",
-                "You haven't allocated any points yet.\n\n**0 / 7 points used**",
+                (
+                    "### Ready to spend your points?\n"
+                    "You haven't allocated any yet.\n\n"
+                    "## 0 / 7 points used"
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=True,
             )
@@ -2296,7 +2378,11 @@ class MusicLeague(commands.Cog):
         await self._send_embed(
             ctx,
             "🗳️ Your weekly ballot",
-            f"**{total_points} / 7 points used**\n\n" + "\n".join(lines),
+            (
+                f"## {total_points} / 7 points used\n\n"
+                "### Songs on your ballot\n"
+                + "\n".join(lines)
+            ),
             colour=EMBED_ACCENT,
             ephemeral=True,
         )

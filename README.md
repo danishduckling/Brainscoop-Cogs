@@ -29,10 +29,12 @@ discord.py's `LayoutView` API, which was added in discord.py 2.6.0. Red installs
 may bundle a different discord.py version; Music League logs an explicit error
 and does not fall back to a non-interactive embed playlist if the required
 component API is unavailable. Other Music League announcements and command
-responses use branded embeds. The submissions-open announcement gives the
-weekly theme a prominent headline, breaks the instructions into short sections,
-and shows a live submission deadline. Playlist entries retain their artwork
-thumbnails where available.
+responses use branded embeds with a shared Music League banner. The submissions
+announcement gives the weekly theme a prominent headline, breaks the instructions
+into short sections, and shows a live submission deadline. The same banner tops
+the interactive playlist, and entries retain their artwork thumbnails where
+available. Longer player-facing messages use clear section headings to make the
+next step easy to spot.
 
 For exact Spotify and YouTube Music cross-links, a server admin can run
 `/musicleague songlinkkey` and enter an allowlisted Song.link API key in the
