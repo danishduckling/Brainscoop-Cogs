@@ -31,6 +31,18 @@ from .logic import (
 
 LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
 
+EMBED_ACCENT = discord.Colour.from_rgb(139, 92, 246)
+EMBED_SUCCESS = discord.Colour.from_rgb(66, 186, 120)
+EMBED_WARNING = discord.Colour.from_rgb(242, 170, 61)
+EMBED_ERROR = discord.Colour.from_rgb(222, 82, 82)
+
+
+def _music_league_embed(title, description, colour=EMBED_ACCENT):
+    embed = discord.Embed(title=title, description=description, colour=colour)
+    embed.set_author(name="THE BRAIN SCOOP  ·  MUSIC LEAGUE")
+    embed.set_footer(text="A weekly music challenge")
+    return embed
+
 
 class VoteAllocationButton(discord.ui.Button):
     def __init__(self, cog, week_start, song_number, points):
@@ -89,7 +101,11 @@ if hasattr(discord.ui, "DynamicItem"):
             cog = interaction.client.get_cog("MusicLeague")
             if cog is None:
                 await interaction.response.send_message(
-                    "Music League is unavailable.",
+                    embed=_music_league_embed(
+                        "🎵 Music League unavailable",
+                        "The voting controls are temporarily unavailable.",
+                        EMBED_ERROR,
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -119,7 +135,11 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         guild = interaction.guild
         if guild is None or guild.id != self.guild_id:
             await interaction.response.send_message(
-                "This form is no longer valid for this server.",
+                embed=_music_league_embed(
+                    "🔒 Configuration form expired",
+                    "This form is no longer valid for this server.",
+                    EMBED_WARNING,
+                ),
                 ephemeral=True,
             )
             return
@@ -131,7 +151,11 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         )
         if not is_owner and not can_manage_guild:
             await interaction.response.send_message(
-                "You need Manage Server permission to configure this key.",
+                embed=_music_league_embed(
+                    "⛔ Permission required",
+                    "You need Manage Server permission to configure this key.",
+                    EMBED_ERROR,
+                ),
                 ephemeral=True,
             )
             return
@@ -139,7 +163,11 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         api_key = self.api_key_input.value.strip()
         if not api_key:
             await interaction.response.send_message(
-                "The API key cannot be empty.",
+                embed=_music_league_embed(
+                    "⚠️ API key missing",
+                    "The API key cannot be empty.",
+                    EMBED_WARNING,
+                ),
                 ephemeral=True,
             )
             return
@@ -149,8 +177,12 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         await guild_config.lookup_cache.set({})
         self.cog._warned_missing_songlink_keys.discard(guild.id)
         await interaction.response.send_message(
-            "The Song.link API key was saved for this server. It will not be "
-            "shown in this response.",
+            embed=_music_league_embed(
+                "✅ Song.link configured",
+                "The API key was saved for this server and will not be shown "
+                "in this response.",
+                EMBED_SUCCESS,
+            ),
             ephemeral=True,
         )
 
@@ -171,6 +203,20 @@ class MusicLeague(commands.Cog):
             submissions=[],
             timezone="UTC",
             lookup_cache={},
+        )
+
+    async def _send_embed(
+        self,
+        destination,
+        title,
+        description,
+        *,
+        colour=EMBED_ACCENT,
+        **kwargs,
+    ):
+        return await destination.send(
+            embed=_music_league_embed(title, description, colour),
+            **kwargs,
         )
 
     async def cog_load(self):
@@ -532,62 +578,48 @@ class MusicLeague(commands.Cog):
 
         for page_index, page_submissions in enumerate(pages):
             view = discord.ui.LayoutView(timeout=None)
+            playlist_container = discord.ui.Container(accent_colour=accent)
             if page_index == 0:
-                view.add_item(
-                    discord.ui.Container(
-                        discord.ui.TextDisplay(header_text),
-                        discord.ui.Separator(),
-                        accent_colour=accent,
-                    )
-                )
+                playlist_container.add_item(discord.ui.TextDisplay(header_text))
+                playlist_container.add_item(discord.ui.Separator())
 
             if not page_submissions:
-                view.add_item(
-                    discord.ui.Container(
-                        discord.ui.TextDisplay("No songs were submitted for this round."),
-                        accent_colour=accent,
-                    )
+                playlist_container.add_item(
+                    discord.ui.TextDisplay("No songs were submitted for this round.")
                 )
 
-            for group_start in range(0, len(page_submissions), 5):
-                group = page_submissions[group_start : group_start + 5]
-                group_container = discord.ui.Container(accent_colour=accent)
-                for number, song, entry_text in group:
-                    text = discord.ui.TextDisplay(entry_text)
-                    vote_button = PlaylistVoteButton(week_start, number)
-                    artwork = song.get("artwork_url")
-                    if self._is_https_url(artwork):
-                        group_container.add_item(
-                            discord.ui.Section(
-                                text,
-                                accessory=discord.ui.Thumbnail(
-                                    media=artwork,
-                                    description=(
-                                        f"Artwork for {str(song.get('title', 'track'))[:240]}"
-                                    ),
+            for entry_index, (number, song, entry_text) in enumerate(page_submissions):
+                if entry_index:
+                    playlist_container.add_item(discord.ui.Separator())
+                text = discord.ui.TextDisplay(entry_text)
+                vote_button = PlaylistVoteButton(week_start, number)
+                artwork = song.get("artwork_url")
+                if self._is_https_url(artwork):
+                    playlist_container.add_item(
+                        discord.ui.Section(
+                            text,
+                            accessory=discord.ui.Thumbnail(
+                                media=artwork,
+                                description=(
+                                    f"Artwork for {str(song.get('title', 'track'))[:240]}"
                                 ),
-                            )
+                            ),
                         )
-                        group_container.add_item(
-                            discord.ui.ActionRow(vote_button)
+                    )
+                    playlist_container.add_item(discord.ui.ActionRow(vote_button))
+                else:
+                    playlist_container.add_item(
+                        discord.ui.Section(
+                            text,
+                            accessory=vote_button,
                         )
-                    else:
-                        group_container.add_item(
-                            discord.ui.Section(
-                                text,
-                                accessory=vote_button,
-                            )
-                        )
-                view.add_item(group_container)
+                    )
 
             if page_index == len(pages) - 1:
-                view.add_item(
-                    discord.ui.Container(
-                        discord.ui.Separator(),
-                        discord.ui.TextDisplay(footer_text),
-                        accent_colour=accent,
-                    )
-                )
+                playlist_container.add_item(discord.ui.Separator())
+                playlist_container.add_item(discord.ui.TextDisplay(footer_text))
+
+            view.add_item(playlist_container)
 
             component_count = sum(
                 self._component_tree_count(component)
@@ -615,10 +647,13 @@ class MusicLeague(commands.Cog):
         timezone_name="UTC",
     ):
         if not self._components_v2_available():
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Playlist unavailable",
                 "Playlist voting requires discord.py 2.6.0 or newer with "
                 "Components V2 and dynamic item support. Check the bot's "
                 "Music League logs.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -635,8 +670,11 @@ class MusicLeague(commands.Cog):
                 "Could not build Components V2 playlist for round %s",
                 week_start,
             )
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Playlist formatting issue",
                 "The playlist could not be formatted within Discord's component limits.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -651,7 +689,11 @@ class MusicLeague(commands.Cog):
         guild = interaction.guild
         if guild is None:
             await interaction.response.send_message(
-                "Music League voting is only available in a server.",
+                embed=_music_league_embed(
+                    "⚠️ Server only",
+                    "Music League voting is only available in a server.",
+                    EMBED_WARNING,
+                ),
                 ephemeral=True,
             )
             return
@@ -661,16 +703,22 @@ class MusicLeague(commands.Cog):
         view = None
         if phase != "voting" or current_week_start != week_start:
             response = "Voting is only open for the current playlist."
+            title = "⏳ Voting is closed"
+            colour = EMBED_WARNING
         else:
             rounds = await self.config.guild(guild).rounds()
             round_data = rounds.get(week_start)
             submissions = round_data.get("submissions", []) if round_data else []
             if song_number < 1 or song_number > len(submissions):
                 response = "That song is no longer in the current playlist."
+                title = "⚠️ Song unavailable"
+                colour = EMBED_WARNING
             else:
                 song = submissions[song_number - 1]
                 if str(song["user_id"]) == str(interaction.user.id):
                     response = "You can't vote for your own submission."
+                    title = "🙅 Your song is off limits"
+                    colour = EMBED_WARNING
                 else:
                     ballot = round_data.get("votes", {}).get(
                         str(interaction.user.id),
@@ -687,8 +735,14 @@ class MusicLeague(commands.Cog):
                         f"This song has {current_points} point(s)."
                     )
                     view = VoteAllocationView(self, week_start, song_number)
+                    title = "🗳️ Cast your vote"
+                    colour = EMBED_ACCENT
 
-        await interaction.edit_original_response(content=response, view=view)
+        await interaction.edit_original_response(
+            content=None,
+            embed=_music_league_embed(title, response, colour),
+            view=view,
+        )
 
     async def _save_button_vote(
         self,
@@ -700,7 +754,11 @@ class MusicLeague(commands.Cog):
         guild = interaction.guild
         if guild is None:
             await interaction.response.send_message(
-                "Music League voting is only available in a server.",
+                embed=_music_league_embed(
+                    "⚠️ Server only",
+                    "Music League voting is only available in a server.",
+                    EMBED_WARNING,
+                ),
                 ephemeral=True,
             )
             return
@@ -709,6 +767,8 @@ class MusicLeague(commands.Cog):
         current_week_start, phase, _ = await self._get_weekly_state(guild)
         if phase != "voting" or current_week_start != week_start:
             response = "Voting is only open for the current playlist."
+            title = "⏳ Voting is closed"
+            colour = EMBED_WARNING
         else:
             error = None
             response = None
@@ -731,8 +791,17 @@ class MusicLeague(commands.Cog):
                     )
             if error is not None:
                 response = error
+                title = "⚠️ Vote not changed"
+                colour = EMBED_WARNING
+            else:
+                title = "✅ Vote removed" if points is None else "✅ Vote saved"
+                colour = EMBED_SUCCESS
 
-        await interaction.edit_original_response(content=response, view=None)
+        await interaction.edit_original_response(
+            content=None,
+            embed=_music_league_embed(title, response, colour),
+            view=None,
+        )
 
     async def _publish_playlist(
         self,
@@ -1014,7 +1083,12 @@ class MusicLeague(commands.Cog):
 
         try:
             for page in pagify(message, page_length=1900):
-                await channel.send(page, allowed_mentions=allowed_mentions)
+                await self._send_embed(
+                    channel,
+                    "🎙️ Submissions are open",
+                    page,
+                    allowed_mentions=allowed_mentions,
+                )
         except discord.Forbidden:
             LOGGER.error(
                 "Cannot post Music League announcements in channel %s for guild %s",
@@ -1044,9 +1118,14 @@ class MusicLeague(commands.Cog):
             if phase == "submissions"
             else "voting is open"
         )
-        await ctx.send(
-            f"For the week of {week_start}, {phase_description}. "
-            f"The schedule uses {timezone_name}.",
+        await self._send_embed(
+            ctx,
+            "🎵 This week in Music League",
+            (
+                f"**Week of {week_start}**\n"
+                f"Current phase: **{phase_description}**\n"
+                f"Schedule time zone: `{timezone_name}`"
+            ),
             ephemeral=ctx.interaction is not None,
         )
 
@@ -1055,9 +1134,12 @@ class MusicLeague(commands.Cog):
     async def set_songlink_key(self, ctx):
         """Privately set this server's Song.link API key."""
         if ctx.interaction is None:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "🔐 Configure Song.link",
                 "Run `/musicleague songlinkkey` so the key can be entered in a "
-                "private form."
+                "private form.",
+                colour=EMBED_WARNING,
             )
             return
         await ctx.interaction.response.send_modal(
@@ -1072,9 +1154,11 @@ class MusicLeague(commands.Cog):
         await guild_config.songlink_api_key.set(None)
         await guild_config.lookup_cache.set({})
         self._warned_missing_songlink_keys.discard(ctx.guild.id)
-        await ctx.send(
-            "The Song.link API key was removed for this server. Platform search "
-            "links will be used when track metadata is available.",
+        await self._send_embed(
+            ctx,
+            "🧹 Song.link key removed",
+            "Platform search links will be used when track metadata is available.",
+            colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
         )
 
@@ -1086,16 +1170,22 @@ class MusicLeague(commands.Cog):
         try:
             timezone = pytz.timezone(timezone_name)
         except pytz.UnknownTimeZoneError:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "🌐 Invalid time zone",
                 "Enter a valid IANA time zone, such as `UTC` or `America/New_York`.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
 
         await self.config.guild(ctx.guild).timezone.set(timezone.zone)
         await self._announce_phase(ctx.guild)
-        await ctx.send(
-            f"Music League schedule time zone set to `{timezone.zone}`.",
+        await self._send_embed(
+            ctx,
+            "🕒 Schedule updated",
+            f"Weekly rounds will follow the `{timezone.zone}` time zone.",
+            colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
         )
 
@@ -1110,14 +1200,20 @@ class MusicLeague(commands.Cog):
             rounds[week_start]["announced_phase"] = None
         announced = await self._announce_phase(ctx.guild)
         if not announced:
-            await ctx.send(
-                "The channel was saved, but I couldn't post the current phase. "
-                "Check that I can view and send messages there.",
+            await self._send_embed(
+                ctx,
+                "⚠️ Announcement channel saved",
+                "I couldn't post the current phase there. Check that I can view "
+                "and send messages in the channel.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
-        await ctx.send(
+        await self._send_embed(
+            ctx,
+            "📣 Announcement channel updated",
             f"Weekly Music League announcements will be posted in {channel.mention}.",
+            colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
         )
 
@@ -1130,14 +1226,29 @@ class MusicLeague(commands.Cog):
     async def set_notify_role(self, ctx, role: discord.Role):
         """Set the existing Discord role used for announcements."""
         if role.is_default():
-            await ctx.send("The @everyone role cannot be used as a notification role.", ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "⚠️ Role unavailable",
+                "The @everyone role cannot be used for Music League notifications.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
             return
         if role.managed:
-            await ctx.send("Managed integration roles cannot be used as notification roles.", ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "⚠️ Role unavailable",
+                "Managed integration roles cannot be used for Music League notifications.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
             return
         await self.config.guild(ctx.guild).notification_role_id.set(role.id)
-        await ctx.send(
+        await self._send_embed(
+            ctx,
+            "🔔 Notifications enabled",
             f"Music League notifications will mention {role.mention}.",
+            colour=EMBED_SUCCESS,
             ephemeral=True,
         )
 
@@ -1146,10 +1257,22 @@ class MusicLeague(commands.Cog):
         """Remove the configured notification role."""
         role_id = await self.config.guild(ctx.guild).notification_role_id()
         if role_id is None:
-            await ctx.send("No Music League notification role is configured.", ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "🔔 No role configured",
+                "There isn't a Music League notification role to remove.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
             return
         await self.config.guild(ctx.guild).notification_role_id.set(None)
-        await ctx.send("The Music League notification role has been removed.", ephemeral=True)
+        await self._send_embed(
+            ctx,
+            "🔕 Notifications disabled",
+            "The Music League notification role has been removed.",
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
 
     @musicleague.command(name="forceprompt")
     @commands.admin_or_permissions(manage_guild=True)
@@ -1157,8 +1280,11 @@ class MusicLeague(commands.Cog):
         """Administratively set the prompt for the target round."""
         prompt = prompt.strip()
         if not prompt or len(prompt) > 500:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Prompt not set",
                 "Enter an administrative prompt between 1 and 500 characters.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -1183,8 +1309,11 @@ class MusicLeague(commands.Cog):
             target_week_start,
             ctx.guild.id,
         )
-        await ctx.send(
-            f"Administrative prompt set for the week of {target_week_start}.",
+        await self._send_embed(
+            ctx,
+            "✨ Round theme updated",
+            f"Administrative prompt set for the week of **{target_week_start}**.",
+            colour=EMBED_SUCCESS,
             ephemeral=True,
         )
 
@@ -1194,8 +1323,11 @@ class MusicLeague(commands.Cog):
         """Administratively trigger submissions or voting for the current round."""
         phase = phase.strip().lower()
         if phase not in {"submissions", "voting"}:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Unknown phase",
                 "Choose `submissions` or `voting`.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -1221,8 +1353,11 @@ class MusicLeague(commands.Cog):
             force_week_start=week_start,
         )
         if not announced:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Phase not announced",
                 "The phase trigger failed. Check the configured announcement channel.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -1245,8 +1380,11 @@ class MusicLeague(commands.Cog):
                 f"Manually triggered the `{phase}` phase for the week of "
                 f"{week_start}."
             )
-        await ctx.send(
+        await self._send_embed(
+            ctx,
+            "🚦 Phase triggered",
             response,
+            colour=EMBED_SUCCESS,
             ephemeral=True,
         )
 
@@ -1254,7 +1392,12 @@ class MusicLeague(commands.Cog):
     async def submit(self, ctx, url: str):
         """Submit or replace your song during the submission phase."""
         if ctx.interaction is None:
-            await ctx.send("Use the slash command to submit your song privately.")
+            await self._send_embed(
+                ctx,
+                "🔒 Submit privately",
+                "Use the `/musicleague submit` slash command to submit your song privately.",
+                colour=EMBED_WARNING,
+            )
             return
 
         url = url.strip()
@@ -1266,16 +1409,23 @@ class MusicLeague(commands.Cog):
             valid_url = False
 
         if not valid_url or parsed_url is None:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Invalid song link",
                 "Enter a full HTTP or HTTPS link to the song.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
 
         week_start, phase, _ = await self._get_weekly_state(ctx.guild)
         if phase != "submissions":
-            await ctx.send(
-                "Submissions are closed for this playlist. Voting runs Wednesday through Saturday.",
+            await self._send_embed(
+                ctx,
+                "⏳ Submissions are closed",
+                "Voting runs Wednesday through Saturday. Save your next track for "
+                "the upcoming submission round!",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1343,8 +1493,11 @@ class MusicLeague(commands.Cog):
                 None,
             )
             if duplicate is not None and duplicate["user_id"] != ctx.author.id:
-                await ctx.send(
+                await self._send_embed(
+                    ctx,
+                    "🎶 Track already played",
                     "That song has already been submitted. Please find another song.",
+                    colour=EMBED_WARNING,
                     ephemeral=True,
                 )
                 return
@@ -1371,19 +1524,30 @@ class MusicLeague(commands.Cog):
             if existing is None:
                 submissions.append(song_data)
                 response = "Your song was added to the playlist."
+                title = "🎉 Song added"
             else:
                 existing.update(song_data)
                 response = "Your playlist submission was updated."
+                title = "🔄 Submission updated"
 
-        await ctx.send(response, ephemeral=ctx.interaction is not None)
+        await self._send_embed(
+            ctx,
+            title,
+            response,
+            colour=EMBED_SUCCESS,
+            ephemeral=ctx.interaction is not None,
+        )
 
     @musicleague.command()
     async def playlist(self, ctx):
         """Show the current playlist during the voting phase."""
         week_start, phase, timezone_name = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
-            await ctx.send(
-                "This playlist will be available when voting opens on Wednesday.",
+            await self._send_embed(
+                ctx,
+                "📅 Playlist coming soon",
+                "The playlist will appear when voting opens on Wednesday.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1411,8 +1575,12 @@ class MusicLeague(commands.Cog):
         rounds = await self.config.guild(ctx.guild).rounds()
         completed_round = rounds.get(completed_week_start)
         if not completed_round or not completed_round["submissions"]:
-            await ctx.send(
-                "There are no completed Music League results yet.",
+            await self._send_embed(
+                ctx,
+                "🏆 No results yet",
+                "Completed round results will show up here once the first round "
+                "has wrapped.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1423,12 +1591,15 @@ class MusicLeague(commands.Cog):
             key=lambda song: scores[str(song["user_id"])],
             reverse=True,
         )
-        entries = [
-            f"**{scores[str(song['user_id'])]} "
-            f"point{'s' if scores[str(song['user_id'])] != 1 else ''}** - "
-            f"{discord.utils.escape_markdown(song['title'])}"
-            for song in ranked_songs
-        ]
+        entries = []
+        medals = ("🥇", "🥈", "🥉")
+        for rank, song in enumerate(ranked_songs, start=1):
+            medal = medals[rank - 1] if rank <= len(medals) else f"`{rank:02d}`"
+            score = scores[str(song["user_id"])]
+            entries.append(
+                f"{medal} **{discord.utils.escape_markdown(song['title'])}** "
+                f"— {score} point{'s' if score != 1 else ''}"
+            )
         winners = get_round_winners(completed_round)
         if winners:
             winner_list = ", ".join(f"<@{winner_id}>" for winner_id in winners)
@@ -1442,9 +1613,13 @@ class MusicLeague(commands.Cog):
                 "No votes were cast.\n"
             )
 
-        for page in pagify(header + "\n".join(entries), page_length=1900):
-            await ctx.send(
+        pages = list(pagify(header + "\n".join(entries), page_length=3500))
+        for page in pages:
+            await self._send_embed(
+                ctx,
+                f"🏆 Music League results · {completed_week_start}",
                 page,
+                colour=EMBED_SUCCESS,
                 ephemeral=ctx.interaction is not None,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -1454,11 +1629,20 @@ class MusicLeague(commands.Cog):
         """Set the prompt for the round after next if you won the previous round."""
         prompt = prompt.strip()
         if not prompt:
-            await ctx.send("Enter a prompt.", ephemeral=ctx.interaction is not None)
+            await self._send_embed(
+                ctx,
+                "✨ Choose a theme",
+                "Enter a prompt for the next playlist.",
+                colour=EMBED_WARNING,
+                ephemeral=ctx.interaction is not None,
+            )
             return
         if len(prompt) > 500:
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⚠️ Theme is too long",
                 "Prompts must be 500 characters or fewer.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1502,9 +1686,21 @@ class MusicLeague(commands.Cog):
                     response = f"Prompt set for the week of {target_week_start}."
 
         if error is not None:
-            await ctx.send(error, ephemeral=ctx.interaction is not None)
+            await self._send_embed(
+                ctx,
+                "⚠️ Theme not set",
+                error,
+                colour=EMBED_WARNING,
+                ephemeral=ctx.interaction is not None,
+            )
         elif response is not None:
-            await ctx.send(response, ephemeral=ctx.interaction is not None)
+            await self._send_embed(
+                ctx,
+                "✨ Playlist theme set",
+                response,
+                colour=EMBED_SUCCESS,
+                ephemeral=ctx.interaction is not None,
+            )
         else:
             raise RuntimeError("Prompt command did not produce a response.")
 
@@ -1512,13 +1708,21 @@ class MusicLeague(commands.Cog):
     async def vote(self, ctx, song_number: int, points: int):
         """Allocate 1 to 3 points to a song in the current playlist."""
         if ctx.interaction is None:
-            await ctx.send("Use the slash command to keep your ballot private.")
+            await self._send_embed(
+                ctx,
+                "🔒 Vote privately",
+                "Use the `/musicleague vote` slash command to keep your ballot private.",
+                colour=EMBED_WARNING,
+            )
             return
 
         week_start, phase, _ = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⏳ Voting is closed",
                 "Voting is only open Wednesday through Saturday.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1533,9 +1737,21 @@ class MusicLeague(commands.Cog):
             )
 
         if error is not None:
-            await ctx.send(error, ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "⚠️ Vote not saved",
+                error,
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
         elif response is not None:
-            await ctx.send(response, ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "✅ Vote recorded",
+                response,
+                colour=EMBED_SUCCESS,
+                ephemeral=True,
+            )
         else:
             raise RuntimeError("Vote command did not produce a response.")
 
@@ -1543,13 +1759,21 @@ class MusicLeague(commands.Cog):
     async def unvote(self, ctx, song_number: int):
         """Remove your points from a song in the current ballot."""
         if ctx.interaction is None:
-            await ctx.send("Use the slash command to keep your ballot private.")
+            await self._send_embed(
+                ctx,
+                "🔒 Update your ballot privately",
+                "Use the `/musicleague unvote` slash command to keep your ballot private.",
+                colour=EMBED_WARNING,
+            )
             return
 
         week_start, phase, _ = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⏳ Voting is closed",
                 "Voting is only open Wednesday through Saturday.",
+                colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
             )
             return
@@ -1563,9 +1787,21 @@ class MusicLeague(commands.Cog):
             )
 
         if error is not None:
-            await ctx.send(error, ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "⚠️ Vote not removed",
+                error,
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
         elif response is not None:
-            await ctx.send(response, ephemeral=True)
+            await self._send_embed(
+                ctx,
+                "↩️ Vote removed",
+                response,
+                colour=EMBED_SUCCESS,
+                ephemeral=True,
+            )
         else:
             raise RuntimeError("Unvote command did not produce a response.")
 
@@ -1573,13 +1809,21 @@ class MusicLeague(commands.Cog):
     async def myvotes(self, ctx):
         """Privately show your current ballot and point total."""
         if ctx.interaction is None:
-            await ctx.send("Use the slash command to view your ballot privately.")
+            await self._send_embed(
+                ctx,
+                "🔒 View your ballot privately",
+                "Use the `/musicleague myvotes` slash command to keep your ballot private.",
+                colour=EMBED_WARNING,
+            )
             return
 
         week_start, phase, _ = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
-            await ctx.send(
+            await self._send_embed(
+                ctx,
+                "⏳ Voting is closed",
                 "Voting is only open Wednesday through Saturday.",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
@@ -1591,21 +1835,27 @@ class MusicLeague(commands.Cog):
         }
         ballot = current_round.get("votes", {}).get(str(ctx.author.id), {})
         if not ballot:
-            await ctx.send(
-                "You haven't allocated any points yet (0/7).",
+            await self._send_embed(
+                ctx,
+                "🗳️ Your ballot is empty",
+                "You haven't allocated any points yet.\n\n**0 / 7 points used**",
+                colour=EMBED_WARNING,
                 ephemeral=True,
             )
             return
 
         lines = [
-            f"{discord.utils.escape_markdown(submissions[song_user_id]['title'])}: "
+            f"• **{discord.utils.escape_markdown(submissions[song_user_id]['title'])}** — "
             f"{points} point{'s' if points != 1 else ''}"
             for song_user_id, points in ballot.items()
             if song_user_id in submissions
         ]
         total_points = sum(ballot.values())
-        await ctx.send(
-            f"Your ballot ({total_points}/7):\n" + "\n".join(lines),
+        await self._send_embed(
+            ctx,
+            "🗳️ Your weekly ballot",
+            f"**{total_points} / 7 points used**\n\n" + "\n".join(lines),
+            colour=EMBED_ACCENT,
             ephemeral=True,
         )
 
