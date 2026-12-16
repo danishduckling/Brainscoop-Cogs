@@ -609,7 +609,7 @@ class MusicLeague(commands.Cog):
     async def _lookup_track(self, guild, normalized_url, identity):
         guild_config = self.config.guild(guild)
         api_key = (await guild_config.songlink_api_key() or "").strip()
-        cache_key = f"metadata-v5:songlink:{identity or normalized_url}"
+        cache_key = f"metadata-v6:songlink:{identity or normalized_url}"
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
         now = time.time()
@@ -687,7 +687,7 @@ class MusicLeague(commands.Cog):
         )
         cache_lifetime = (
             24 * 60 * 60
-            if has_metadata and (not api_key or has_platform_matches)
+            if has_metadata and has_platform_matches
             else 60 * 10
         )
         expires_at = now + cache_lifetime

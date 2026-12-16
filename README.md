@@ -37,12 +37,12 @@ submission deadline. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
 next step easy to spot.
 
-Song.link can resolve cross-platform links without an API key. For higher
-rate limits, a server admin can run `/musicleague songlinkkey` and enter an
-allowlisted Song.link API key in the private form. Use
-`/musicleague songlinkkeyclear` to remove it. The key is stored in that server's
-Red configuration and is not echoed in the response or logged. Cross-platform
-links are shown only when Song.link positively resolves
+Song.link cross-platform resolution requires an API key for the live API. A
+server admin can run `/musicleague songlinkkey` and enter an allowlisted
+Song.link API key in the private form. Use `/musicleague songlinkkeyclear` to
+remove it. The key is stored in that server's Red configuration and is not
+echoed in the response or logged. Cross-platform links are shown only when
+Song.link positively resolves
 the submitted track to the other platform. Spotify submissions show Spotify
 first; YouTube and YouTube Music submissions are normalized to a YouTube Music
 link. No search links are generated, and native Spotify/YouTube submissions do

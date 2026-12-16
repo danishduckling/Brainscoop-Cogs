@@ -107,11 +107,11 @@ class URLNormalizationTests(unittest.TestCase):
 
         self.assertEqual(
             get_playlist_links(spotify_song),
-            [("Spotify", "https://open.spotify.com/track/abc123")],
+            [("Listen on Spotify", "https://open.spotify.com/track/abc123")],
         )
         self.assertEqual(
             get_playlist_links(youtube_song),
-            [("YouTube Music", "https://music.youtube.com/watch?v=video123")],
+            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123")],
         )
 
     def test_native_platform_links_only_include_positive_cross_platform_matches(self):
@@ -131,15 +131,15 @@ class URLNormalizationTests(unittest.TestCase):
         self.assertEqual(
             get_playlist_links(spotify_song),
             [
-                ("Spotify", "https://open.spotify.com/track/abc123"),
-                ("YouTube Music", "https://music.youtube.com/watch?v=video123"),
+                ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
+                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
             ],
         )
         self.assertEqual(
             get_playlist_links(youtube_song),
             [
-                ("YouTube Music", "https://music.youtube.com/watch?v=video123"),
-                ("Spotify", "https://open.spotify.com/track/abc123"),
+                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
+                ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
             ],
         )
 
@@ -156,7 +156,7 @@ class URLNormalizationTests(unittest.TestCase):
 
         self.assertEqual(
             get_playlist_links(song),
-            [("YouTube Music", "https://music.youtube.com/watch?v=video123")],
+            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123")],
         )
 
     def test_non_native_original_is_kept_and_invalid_provider_links_are_omitted(self):
@@ -168,8 +168,8 @@ class URLNormalizationTests(unittest.TestCase):
         self.assertEqual(
             get_playlist_links(song),
             [
-                ("Spotify", "https://open.spotify.com/track/abc123"),
-                ("Original", "https://soundcloud.com/artist/song"),
+                ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
+                ("Listen on source", "https://soundcloud.com/artist/song"),
             ],
         )
 
@@ -182,8 +182,8 @@ class URLNormalizationTests(unittest.TestCase):
         self.assertEqual(
             get_playlist_links(song),
             [
-                ("Spotify", "https://open.spotify.com/track/abc123"),
-                ("Original", "https://soundcloud.com/artist/song"),
+                ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
+                ("Listen on source", "https://soundcloud.com/artist/song"),
             ],
         )
 

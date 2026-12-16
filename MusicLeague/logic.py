@@ -293,16 +293,26 @@ def get_playlist_links(song):
             if original_identity and original_identity.startswith("spotify:")
             else original_url
         )
-        candidates.extend((("Spotify", spotify_url), ("YouTube Music", youtube_music_url)))
+        candidates.extend(
+            (
+                ("Listen on Spotify", spotify_url),
+                ("Listen on YouTube Music", youtube_music_url),
+            )
+        )
     elif platform == "youtube":
         youtube_music_url = normalized_url if original_identity and original_identity.startswith("youtube:") else youtube_music_url
-        candidates.extend((("YouTube Music", youtube_music_url), ("Spotify", spotify_url)))
+        candidates.extend(
+            (
+                ("Listen on YouTube Music", youtube_music_url),
+                ("Listen on Spotify", spotify_url),
+            )
+        )
     else:
         candidates.extend(
             (
-                ("Spotify", spotify_url),
-                ("YouTube Music", youtube_music_url),
-                ("Original", original_url),
+                ("Listen on Spotify", spotify_url),
+                ("Listen on YouTube Music", youtube_music_url),
+                ("Listen on source", original_url),
             )
         )
 
@@ -311,9 +321,9 @@ def get_playlist_links(song):
     for label, url in candidates:
         if not isinstance(url, str) or any(character.isspace() for character in url):
             continue
-        if label == "Spotify":
+        if label == "Listen on Spotify":
             url = _canonical_platform_track_url(url, "spotify")
-        elif label == "YouTube Music":
+        elif label == "Listen on YouTube Music":
             url = _canonical_platform_track_url(url, "youtubeMusic")
         if not url:
             continue
