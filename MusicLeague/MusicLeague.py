@@ -15,7 +15,6 @@ from redbot.core import Config, commands
 from redbot.core.utils.chat_formatting import pagify
 
 from .logic import (
-    build_track_search_links,
     cast_vote,
     get_prompt_target_week,
     get_playlist_links,
@@ -44,8 +43,87 @@ def _music_league_embed(title, description, colour=EMBED_ACCENT):
     return embed
 
 
+def _submission_open_embed(
+    week_start,
+    timezone_name,
+    prompt,
+    winner_user_ids=None,
+    submit_button_available=True,
+):
+    timezone = pytz.timezone(timezone_name)
+    closes_on = date.fromisoformat(week_start) + timedelta(days=3)
+    closes_at = timezone.localize(
+        datetime.combine(closes_on, datetime.min.time())
+    )
+    theme = " ".join(str(prompt or "").splitlines()).strip()[:500]
+    has_theme = bool(theme)
+    theme = (
+        discord.utils.escape_mentions(discord.utils.escape_markdown(theme))
+        if has_theme
+        else "🎲 Wildcard week"
+    )
+    invitation = (
+        "Every great playlist starts with one song. Find the track that fits "
+        "this week's theme and bring it to the party."
+        if has_theme
+        else "No set theme this week—bring a track you love and surprise us!"
+    )
+    embed = _music_league_embed(
+        "🎙️ The playlist starts with you!",
+        (
+            "## ✨ This week's theme\n"
+            f"# **{theme}**\n\n"
+            f"{invitation}"
+        ),
+    )
+    embed.add_field(
+        name="🎯 Your mission",
+        value="Choose **one song** that makes you think, feel, dance, or sing.",
+        inline=False,
+    )
+    embed.add_field(
+        name="🎵 Make your pick",
+        value=(
+            (
+                "Tap **Submit a song** below"
+                if submit_button_available
+                else "Use `/musicleague submit`"
+            )
+            + " and share a Spotify, YouTube, or other music link. "
+            "You can swap your pick before voting begins."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="⏳ The week at a glance",
+        value=(
+            f"Entries close <t:{int(closes_at.timestamp())}:F>. "
+            "Voting opens right after—then the whole community gets to choose."
+        ),
+        inline=False,
+    )
+    if winner_user_ids:
+        target_week_start = get_prompt_target_week(week_start)
+        embed.add_field(
+            name="👑 Last round's champions",
+            value=(
+                f"Your next challenge is to choose the theme for the week of "
+                f"**{target_week_start}** with `/musicleague prompt`."
+            ),
+            inline=False,
+        )
+    embed.set_footer(text=f"Music League · Week of {week_start} · Let the playlist begin!")
+    return embed
+
+
+def _preview_embed(title, description, colour=EMBED_ACCENT):
+    embed = _music_league_embed(title, description, colour)
+    embed.set_footer(text="PREVIEW ONLY · Sample content; no songs or votes are saved.")
+    return embed
+
+
 class VoteAllocationButton(discord.ui.Button):
-    def __init__(self, cog, week_start, song_number, points):
+    def __init__(self, cog, week_start, song_number, points, disabled=False):
         label = (
             "Remove vote"
             if points is None
@@ -56,7 +134,7 @@ class VoteAllocationButton(discord.ui.Button):
             if points is None
             else discord.ButtonStyle.primary
         )
-        super().__init__(label=label, style=style)
+        super().__init__(label=label, style=style, disabled=disabled)
         self.cog = cog
         self.week_start = week_start
         self.song_number = song_number
@@ -72,10 +150,18 @@ class VoteAllocationButton(discord.ui.Button):
 
 
 class VoteAllocationView(discord.ui.View):
-    def __init__(self, cog, week_start, song_number):
+    def __init__(self, cog, week_start, song_number, disabled=False):
         super().__init__(timeout=300)
         for points in (1, 2, 3, None):
-            self.add_item(VoteAllocationButton(cog, week_start, song_number, points))
+            self.add_item(
+                VoteAllocationButton(
+                    cog,
+                    week_start,
+                    song_number,
+                    points,
+                    disabled=disabled,
+                )
+            )
 
 
 if hasattr(discord.ui, "DynamicItem"):
@@ -113,6 +199,49 @@ if hasattr(discord.ui, "DynamicItem"):
                 interaction,
                 self.week_start,
                 self.song_number,
+            )
+
+    class SubmitSongButton(
+        discord.ui.DynamicItem[discord.ui.Button],
+        template=r"^mlsubmit:open$",
+    ):
+        def __init__(self):
+            button = discord.ui.Button(
+                label="Submit a song",
+                emoji="🎵",
+                style=discord.ButtonStyle.success,
+                custom_id="mlsubmit:open",
+            )
+            super().__init__(button)
+
+        @classmethod
+        async def from_custom_id(cls, _interaction, _item, _match):
+            return cls()
+
+        async def callback(self, interaction):
+            cog = interaction.client.get_cog("MusicLeague")
+            if cog is None:
+                await interaction.response.send_message(
+                    embed=_music_league_embed(
+                        "🎵 Music League unavailable",
+                        "The submission controls are temporarily unavailable.",
+                        EMBED_ERROR,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if interaction.guild is None:
+                await interaction.response.send_message(
+                    embed=_music_league_embed(
+                        "⚠️ Server only",
+                        "Song submissions are only available in a server.",
+                        EMBED_WARNING,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.send_modal(
+                SubmitSongModal(cog, interaction.guild.id)
             )
 
 
@@ -187,13 +316,51 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         )
 
 
+class SubmitSongModal(discord.ui.Modal):
+    def __init__(self, cog, guild_id):
+        super().__init__(title="Submit a song", timeout=300)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.url_input = discord.ui.TextInput(
+            label="Song link",
+            placeholder="Paste a YouTube, Spotify, or other music link",
+            required=True,
+            max_length=2048,
+        )
+        self.add_item(self.url_input)
+
+    async def on_submit(self, interaction):
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            await interaction.response.send_message(
+                embed=_music_league_embed(
+                    "🔒 Submission form expired",
+                    "This form is no longer valid for this server.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        title, description, colour = await self.cog._process_submission(
+            guild,
+            interaction.user.id,
+            self.url_input.value,
+        )
+        await interaction.edit_original_response(
+            content=None,
+            embed=_music_league_embed(title, description, colour),
+        )
+
+
 class MusicLeague(commands.Cog):
     """Server-specific Music League commands."""
 
     def __init__(self, bot):
         self.bot = bot
         self._warned_missing_songlink_keys = set()
-        self._vote_buttons_registered = False
+        self._dynamic_items_registered = False
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
             announcement_channel_id=None,
@@ -219,28 +386,46 @@ class MusicLeague(commands.Cog):
             **kwargs,
         )
 
+    def _submission_button_view(self, preview=False):
+        if not preview and not self._dynamic_items_registered:
+            return None
+        view = discord.ui.View(timeout=None)
+        if preview:
+            view.add_item(
+                discord.ui.Button(
+                    label="Submit a song",
+                    emoji="🎵",
+                    style=discord.ButtonStyle.success,
+                    disabled=True,
+                )
+            )
+        else:
+            view.add_item(SubmitSongButton())
+        return view
+
     async def cog_load(self):
         if self._components_v2_available():
             LOGGER.info(
-                "Music League playlist Components V2 and vote buttons are enabled "
+                "Music League playlist and submission buttons are enabled "
                 "with discord.py %s",
                 getattr(discord, "__version__", "unknown"),
             )
-            self.bot.add_dynamic_items(PlaylistVoteButton)
-            self._vote_buttons_registered = True
+            self.bot.add_dynamic_items(PlaylistVoteButton, SubmitSongButton)
+            self._dynamic_items_registered = True
         else:
             LOGGER.error(
-                "Music League playlist announcements and vote buttons require "
-                "discord.py 2.6.0+ Components V2 and dynamic item APIs; found "
-                "discord.py %s. No embed fallback will be used.",
+                "Interactive Music League playlist voting and the submission "
+                "button require discord.py 2.6.0+ Components V2 and dynamic item "
+                "APIs; found discord.py %s. Use slash commands for submissions "
+                "on this bot version.",
                 getattr(discord, "__version__", "unknown"),
             )
         self.weekly_schedule.start()
 
     async def cog_unload(self):
         self.weekly_schedule.cancel()
-        if self._vote_buttons_registered:
-            self.bot.remove_dynamic_items(PlaylistVoteButton)
+        if self._dynamic_items_registered:
+            self.bot.remove_dynamic_items(PlaylistVoteButton, SubmitSongButton)
 
     async def _lookup_cross_platform_track(self, guild, normalized_url, api_key):
         try:
@@ -254,7 +439,10 @@ class MusicLeague(commands.Cog):
                     },
                 ) as response:
                     if response.status == 200:
-                        return get_songlink_metadata(await response.json())
+                        return get_songlink_metadata(
+                            await response.json(),
+                            normalized_url,
+                        )
                     if response.status not in {404, 422}:
                         LOGGER.warning(
                             "Cross-platform track resolution returned HTTP %s "
@@ -275,13 +463,13 @@ class MusicLeague(commands.Cog):
         api_key = (await guild_config.songlink_api_key() or "").strip()
         if not api_key and guild.id not in self._warned_missing_songlink_keys:
             LOGGER.warning(
-                "Song.link API key is not configured for guild %s; using platform "
-                "search links when track metadata is available.",
+                "Song.link API key is not configured for guild %s; cross-platform "
+                "links will not be generated.",
                 guild.id,
             )
             self._warned_missing_songlink_keys.add(guild.id)
-        resolver_mode = "songlink" if api_key else "search"
-        cache_key = f"metadata-v3:{resolver_mode}:{identity or normalized_url}"
+        resolver_mode = "songlink" if api_key else "metadata"
+        cache_key = f"metadata-v4:{resolver_mode}:{identity or normalized_url}"
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
         now = time.time()
@@ -297,8 +485,6 @@ class MusicLeague(commands.Cog):
             "artwork_url": None,
             "spotify_url": None,
             "youtube_music_url": None,
-            "spotify_search_url": None,
-            "youtube_music_search_url": None,
         }
         resolver_task = (
             asyncio.create_task(
@@ -359,11 +545,6 @@ class MusicLeague(commands.Cog):
                     continue
                 value[key] = metadata_value
 
-        title = value.get("title")
-        artist = value.get("artist")
-        if title:
-            value.update(build_track_search_links(title, artist))
-
         has_result = any(value.values())
         has_metadata = bool(value.get("title") or value.get("artist"))
         has_platform_matches = bool(
@@ -411,8 +592,8 @@ class MusicLeague(commands.Cog):
                 continue
             song["spotify_url"] = None
             song["youtube_music_url"] = None
-            song["spotify_search_url"] = None
-            song["youtube_music_search_url"] = None
+            song.pop("spotify_search_url", None)
+            song.pop("youtube_music_search_url", None)
             metadata = await self._lookup_track(
                 guild,
                 normalized_url,
@@ -438,22 +619,6 @@ class MusicLeague(commands.Cog):
                 song["platform"] = "youtube"
             elif identity and identity.startswith("spotify:"):
                 song["platform"] = "spotify"
-            if song.get("title") and not str(song["title"]).lower().startswith(
-                ("track from ", "unknown track")
-            ):
-                song.update(
-                    {
-                        key: value
-                        for key, value in build_track_search_links(
-                            song["title"],
-                            song.get("artist"),
-                        ).items()
-                        if not song.get(key)
-                    }
-                )
-            else:
-                song["spotify_search_url"] = None
-                song["youtube_music_search_url"] = None
             song["normalized_url"] = normalized_url
 
     def _components_v2_available(self):
@@ -522,6 +687,7 @@ class MusicLeague(commands.Cog):
         prompt,
         deadline,
         notification_role=None,
+        preview=False,
     ):
         if not self._components_v2_available():
             raise RuntimeError(
@@ -530,27 +696,41 @@ class MusicLeague(commands.Cog):
             )
 
         accent = discord.Colour.from_rgb(139, 92, 246)
-        theme = discord.utils.escape_markdown(
-            str(prompt).replace("\r", " ").replace("\n", " ")[:250]
-        ) if prompt else "Weekly playlist"
+        theme = (
+            discord.utils.escape_mentions(
+                discord.utils.escape_markdown(
+                    " ".join(str(prompt).splitlines())[:250]
+                )
+            )
+            if prompt
+            else "🎲 Wildcard week"
+        )
         deadline_long = discord.utils.format_dt(deadline, style="f")
         deadline_relative = discord.utils.format_dt(deadline, style="R")
         header_lines = [
-            f"## 🎵 Music League · Week of {week_start} · Voting is now open!",
-            f"### This week's playlist: **{theme}**",
+            "## 🎧 The listening party is open!",
+            "### ✨ This week's theme",
+            f"# **{theme}**",
             (
-                f"**{len(submissions)} submissions** · "
-                f"Voting ends {deadline_long}"
+                f"**{len(submissions)} songs** · Voting closes {deadline_long}"
             ),
+            f"### Week of {week_start}",
         ]
+        if preview:
+            header_lines.insert(0, "### 🧪 PREVIEW ONLY · Sample playlist")
         if notification_role:
             header_lines.append(notification_role)
         header_text = "\n".join(header_lines)
-        footer_text = (
-            f"⌛ Voting ends **{deadline_relative}** · "
-            "Listen to all submissions and cast your vote.\n"
-            "♫ **Music League**"
-        )
+        if preview:
+            footer_text = (
+                "🔒 Preview only · Vote buttons are disabled; nothing will be saved."
+            )
+        else:
+            footer_text = (
+                f"⌛ Voting closes **{deadline_relative}** · "
+                "Give every song a listen, then spend your 7 points across "
+                "your favorites.\n♫ **Music League**"
+            )
         max_page_text = 4000 - len(header_text) - len(footer_text) - 16
         pages = []
         current_page = []
@@ -592,7 +772,15 @@ class MusicLeague(commands.Cog):
                 if entry_index:
                     playlist_container.add_item(discord.ui.Separator())
                 text = discord.ui.TextDisplay(entry_text)
-                vote_button = PlaylistVoteButton(week_start, number)
+                vote_button = (
+                    discord.ui.Button(
+                        label="Vote",
+                        style=discord.ButtonStyle.primary,
+                        disabled=True,
+                    )
+                    if preview
+                    else PlaylistVoteButton(week_start, number)
+                )
                 artwork = song.get("artwork_url")
                 if self._is_https_url(artwork):
                     playlist_container.add_item(
@@ -730,9 +918,12 @@ class MusicLeague(commands.Cog):
                         str(song.get("title") or "Unknown title")[:150]
                     )
                     response = (
-                        f"Choose points for **{title}** (song {song_number}). "
-                        f"Your ballot currently uses {total_points}/7 points. "
-                        f"This song has {current_points} point(s)."
+                        f"### 🎵 {title}\n\n"
+                        "How much did this one move you? Choose **1, 2, or 3 "
+                        "points** below.\n\n"
+                        f"**Your ballot:** {total_points} / 7 points used\n"
+                        f"**On this song:** {current_points} point(s)\n\n"
+                        "Your choices stay private until the round wraps."
                     )
                     view = VoteAllocationView(self, week_start, song_number)
                     title = "🗳️ Cast your vote"
@@ -795,6 +986,10 @@ class MusicLeague(commands.Cog):
                 colour = EMBED_WARNING
             else:
                 title = "✅ Vote removed" if points is None else "✅ Vote saved"
+                response = (
+                    f"{response}\n\n"
+                    "Your ballot stays private until results day. 🎶"
+                )
                 colour = EMBED_SUCCESS
 
         await interaction.edit_original_response(
@@ -1033,30 +1228,16 @@ class MusicLeague(commands.Cog):
             else discord.AllowedMentions.none()
         )
         if phase == "submissions":
-            message = (
-                f"The Music League playlist for the week of {week_start} is open "
-                f"for submissions ({timezone_name}). Use `/musicleague submit`."
-            )
-            if role is not None:
-                message += f"\n{role.mention}"
-            prompt = current_round.get("prompt")
-            if prompt:
-                message += f"\nThis week's prompt: {discord.utils.escape_markdown(prompt)}"
-
             current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
             previous_week_start = (current_week - timedelta(days=7)).isoformat()
             previous_round = rounds.get(previous_week_start)
             winner_user_ids = (
                 get_round_winners(previous_round) if previous_round else []
             )
+            winner_mentions = None
             if winner_user_ids:
-                next_week_start = get_prompt_target_week(week_start)
                 winner_mentions = ", ".join(
                     f"<@{winner_user_id}>" for winner_user_id in winner_user_ids
-                )
-                message += (
-                    f"\nLast week's winner(s): {winner_mentions}. Choose the prompt "
-                    f"for the week of {next_week_start} with `/musicleague prompt`."
                 )
                 allowed_mentions = discord.AllowedMentions(
                     users=[
@@ -1066,6 +1247,42 @@ class MusicLeague(commands.Cog):
                     everyone=False,
                     roles=[role] if role is not None else False,
                 )
+            announcement_content = "\n".join(
+                value
+                for value in (
+                    role.mention if role is not None else None,
+                    winner_mentions,
+                )
+                if value
+            ) or None
+            announcement_embed = _submission_open_embed(
+                week_start,
+                timezone_name,
+                current_round.get("prompt"),
+                winner_user_ids,
+                self._dynamic_items_registered,
+            )
+            try:
+                await channel.send(
+                    content=announcement_content,
+                    embed=announcement_embed,
+                    view=self._submission_button_view(),
+                    allowed_mentions=allowed_mentions,
+                )
+            except discord.Forbidden:
+                LOGGER.error(
+                    "Cannot post Music League announcements in channel %s for guild %s",
+                    channel_id,
+                    guild.id,
+                )
+                return False
+            except discord.HTTPException:
+                LOGGER.exception(
+                    "Failed to post Music League announcement in channel %s for guild %s",
+                    channel_id,
+                    guild.id,
+                )
+                return False
         else:
             async with guild_config.rounds() as rounds:
                 published = await self._publish_playlist(
@@ -1080,29 +1297,6 @@ class MusicLeague(commands.Cog):
             async with guild_config.rounds() as rounds:
                 rounds[week_start]["announced_phase"] = phase
             return True
-
-        try:
-            for page in pagify(message, page_length=1900):
-                await self._send_embed(
-                    channel,
-                    "🎙️ Submissions are open",
-                    page,
-                    allowed_mentions=allowed_mentions,
-                )
-        except discord.Forbidden:
-            LOGGER.error(
-                "Cannot post Music League announcements in channel %s for guild %s",
-                channel_id,
-                guild.id,
-            )
-            return False
-        except discord.HTTPException:
-            LOGGER.exception(
-                "Failed to post Music League announcement in channel %s for guild %s",
-                channel_id,
-                guild.id,
-            )
-            return False
 
         async with guild_config.rounds() as rounds:
             rounds[week_start]["announced_phase"] = phase
@@ -1127,6 +1321,231 @@ class MusicLeague(commands.Cog):
                 f"Schedule time zone: `{timezone_name}`"
             ),
             ephemeral=ctx.interaction is not None,
+        )
+
+    @musicleague.command(name="preview")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def preview_messages(self, ctx):
+        """Post a gallery of Music League message examples in this channel."""
+        week_start, current_phase, timezone_name = await self._get_weekly_state(
+            ctx.guild
+        )
+        allowed_mentions = discord.AllowedMentions.none()
+
+        async def post(embed, view=None):
+            embed.set_footer(
+                text="PREVIEW ONLY · Sample content; no songs or votes are saved."
+            )
+            await ctx.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=allowed_mentions,
+            )
+
+        await post(
+            _preview_embed(
+                "🧪 A peek inside Music League",
+                (
+                    "Take a tour from the weekly theme all the way to the final "
+                    "leaderboard.\n\n"
+                    "**Every button in this gallery is disabled.** Nothing here "
+                    "will submit a song or change a ballot."
+                ),
+            )
+        )
+
+        phase = (
+            "submissions are open"
+            if current_phase == "submissions"
+            else "voting is open"
+        )
+        await post(
+            _preview_embed(
+                "🎵 This week in Music League",
+                (
+                    f"**Week of {week_start}**\n"
+                    f"Current phase: **{phase}**\n"
+                    f"Schedule time zone: `{timezone_name}`"
+                ),
+            )
+        )
+        opening_embed = _submission_open_embed(
+            week_start,
+            timezone_name,
+            "A song that feels like the first sunny day after a long winter",
+        )
+        await post(
+            opening_embed,
+            self._submission_button_view(preview=True),
+        )
+        await post(
+            _preview_embed(
+                "🎉 Song added",
+                "You're in! Your song is on this week's lineup. We can't wait "
+                "to hear what everyone brings. 🎧",
+                EMBED_SUCCESS,
+            )
+        )
+        await post(
+            _preview_embed(
+                "🎶 Track already played",
+                "Great minds think alike! That track is already in this week's "
+                "lineup. Pick another song so we can keep the mix full of surprises.",
+                EMBED_WARNING,
+            )
+        )
+        await post(
+            _preview_embed(
+                "⏳ Submissions are closed",
+                "This round's lineup is locked in—but the fun isn't over. "
+                "Listen in and cast your votes, then bring us a fresh pick next round.",
+                EMBED_WARNING,
+            )
+        )
+
+        await post(
+            _preview_embed(
+                "📅 Playlist coming soon",
+                "The playlist will appear when voting opens on Wednesday.",
+                EMBED_WARNING,
+            )
+        )
+        sample_submissions = [
+            {
+                "user_id": 990001,
+                "title": "Postcards from the Moon",
+                "artist": "The Paper Moons",
+                "album": "Night Windows",
+            },
+            {
+                "user_id": 990002,
+                "title": "A Little More Daylight",
+                "artist": "The Sunroom",
+                "album": "Open Curtains",
+            },
+            {
+                "user_id": 990003,
+                "title": "Dancing Through the Rain",
+                "artist": "Marlow & the Weather",
+                "album": "Cloudbreak",
+            },
+        ]
+        if self._components_v2_available():
+            playlist_views = self._playlist_layout_views(
+                week_start,
+                sample_submissions,
+                "A song that feels like the first sunny day after a long winter",
+                self._get_voting_deadline(week_start, timezone_name),
+                preview=True,
+            )
+            for view in playlist_views:
+                await ctx.send(view=view, allowed_mentions=allowed_mentions)
+        else:
+            playlist_embed = _preview_embed(
+                "🎧 The listening party is open!",
+                (
+                    "This server's Discord version doesn't support the interactive "
+                    "playlist layout. Here's a sample of the playlist instead."
+                ),
+            )
+            for song in sample_submissions:
+                playlist_embed.add_field(
+                    name=song["title"],
+                    value=f"{song['artist']} · *{song['album']}*",
+                    inline=False,
+                )
+            await post(playlist_embed)
+
+        picker_embed = _preview_embed(
+            "🗳️ Cast your vote",
+            (
+                "### 🎵 Postcards from the Moon\n\n"
+                "How much did this one move you? Choose **1, 2, or 3 points** "
+                "below.\n\n"
+                "**Your ballot:** 4 / 7 points used\n"
+                "**On this song:** 1 point\n\n"
+                "Your choices stay private until the round wraps."
+            ),
+        )
+        await post(
+            picker_embed,
+            VoteAllocationView(self, week_start, 1, disabled=True),
+        )
+        await post(
+            _preview_embed(
+                "🙅 Your song is off limits",
+                "You can't vote for your own submission. Give those points to "
+                "another song you love!",
+                EMBED_WARNING,
+            )
+        )
+        await post(
+            _preview_embed(
+                "✅ Vote saved",
+                "Vote saved. You have 6/7 points allocated.\n\n"
+                "Your ballot stays private until results day. 🎶",
+                EMBED_SUCCESS,
+            )
+        )
+        await post(
+            _preview_embed(
+                "↩️ Vote removed",
+                "Vote removed. You have 6/7 points allocated.\n\n"
+                "Your ballot stays private until results day. 🎶",
+                EMBED_SUCCESS,
+            )
+        )
+        await post(
+            _preview_embed(
+                "🗳️ Your weekly ballot",
+                (
+                    "You've used **6 / 7 points** so far.\n\n"
+                    "• **Postcards from the Moon** — 3 points\n"
+                    "• **A Little More Daylight** — 2 points\n"
+                    "• **Dancing Through the Rain** — 1 point"
+                ),
+            )
+        )
+        await post(
+            _preview_embed(
+                "🗳️ Your ballot is empty",
+                "You haven't allocated any points yet.\n\n**0 / 7 points used**",
+                EMBED_WARNING,
+            )
+        )
+        await post(
+            _preview_embed(
+                "🏆 No results yet",
+                "Completed round results will show up here once the first round "
+                "has wrapped.",
+                EMBED_WARNING,
+            )
+        )
+        completed_week_start = (
+            date.fromisoformat(week_start) - timedelta(days=7)
+        ).isoformat()
+        await post(
+            _preview_embed(
+                f"🏆 Music League results · {completed_week_start}",
+                (
+                    "## 🎉 This week's crowd favorite\n"
+                    "🥇 **Postcards from the Moon** — 18 points\n"
+                    "🥈 **A Little More Daylight** — 14 points\n"
+                    "🥉 **Dancing Through the Rain** — 9 points\n\n"
+                    "The winner gets to choose a future playlist theme. "
+                    "Congratulations!"
+                ),
+                EMBED_SUCCESS,
+            )
+        )
+        await post(
+            _preview_embed(
+                "✨ Playlist theme set",
+                f"Your theme is locked in for the week of "
+                f"**{get_prompt_target_week(week_start)}**. "
+                "Start thinking about the song that will set the mood!",
+                EMBED_SUCCESS,
+            )
         )
 
     @musicleague.command(name="songlinkkey")
@@ -1157,7 +1576,8 @@ class MusicLeague(commands.Cog):
         await self._send_embed(
             ctx,
             "🧹 Song.link key removed",
-            "Platform search links will be used when track metadata is available.",
+            "Cross-platform links will not be shown until a Song.link API key "
+            "is configured.",
             colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
         )
@@ -1388,53 +1808,49 @@ class MusicLeague(commands.Cog):
             ephemeral=True,
         )
 
-    @musicleague.command()
-    async def submit(self, ctx, url: str):
-        """Submit or replace your song during the submission phase."""
-        if ctx.interaction is None:
-            await self._send_embed(
-                ctx,
-                "🔒 Submit privately",
-                "Use the `/musicleague submit` slash command to submit your song privately.",
-                colour=EMBED_WARNING,
-            )
-            return
-
+    async def _process_submission(self, guild, user_id, url):
         url = url.strip()
-        parsed_url = None
         try:
             parsed_url = urlsplit(url)
             valid_url = parsed_url.scheme.lower() in {"http", "https"} and bool(parsed_url.hostname)
         except ValueError:
+            parsed_url = None
             valid_url = False
 
         if not valid_url or parsed_url is None:
-            await self._send_embed(
-                ctx,
+            return (
                 "⚠️ Invalid song link",
                 "Enter a full HTTP or HTTPS link to the song.",
-                colour=EMBED_WARNING,
-                ephemeral=ctx.interaction is not None,
+                EMBED_WARNING,
             )
-            return
 
-        week_start, phase, _ = await self._get_weekly_state(ctx.guild)
+        week_start, phase, _ = await self._get_weekly_state(guild)
         if phase != "submissions":
-            await self._send_embed(
-                ctx,
+            return (
                 "⏳ Submissions are closed",
-                "Voting runs Wednesday through Saturday. Save your next track for "
-                "the upcoming submission round!",
-                colour=EMBED_WARNING,
-                ephemeral=ctx.interaction is not None,
+                "This round's lineup is locked in—but the fun isn't over. "
+                "Listen in and cast your votes, then bring us a fresh pick next round!",
+                EMBED_WARNING,
             )
-            return
 
         normalized_url, identity = normalize_music_url(url)
         platform = "other"
-        if identity and identity.startswith("spotify:"):
+        host_name = (parsed_url.hostname or "").lower()
+        if host_name.startswith("www."):
+            host_name = host_name[4:]
+        if (identity and identity.startswith("spotify:")) or host_name in {
+            "open.spotify.com",
+            "spotify.com",
+        }:
             platform = "spotify"
-        elif identity and identity.startswith("youtube:"):
+        elif (
+            identity and identity.startswith("youtube:")
+        ) or host_name in {
+            "youtu.be",
+            "youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+        }:
             platform = "youtube"
         elif "soundcloud.com" in normalized_url:
             platform = "soundcloud"
@@ -1442,7 +1858,7 @@ class MusicLeague(commands.Cog):
             platform = "bandcamp"
 
         metadata = await self._lookup_track(
-            ctx.guild,
+            guild,
             normalized_url,
             identity,
         )
@@ -1453,10 +1869,6 @@ class MusicLeague(commands.Cog):
             artwork_url = metadata.get("artwork_url")
             spotify_url = metadata.get("spotify_url")
             youtube_music_url = metadata.get("youtube_music_url")
-            spotify_search_url = metadata.get("spotify_search_url")
-            youtube_music_search_url = metadata.get("youtube_music_search_url")
-            if metadata.get("identity"):
-                identity = f"track:{metadata['identity']}"
         else:
             identified_title = None
             identified_artist = None
@@ -1464,21 +1876,16 @@ class MusicLeague(commands.Cog):
             artwork_url = None
             spotify_url = None
             youtube_music_url = None
-            spotify_search_url = None
-            youtube_music_search_url = None
 
         fallback_title = "Unknown track"
         if parsed_url.hostname:
-            host_name = parsed_url.hostname.lower()
-            if host_name.startswith("www."):
-                host_name = host_name[4:]
             fallback_title = f"Track from {host_name}"
         if identified_title:
             submitted_title = identified_title
         else:
             submitted_title = fallback_title
 
-        async with self.config.guild(ctx.guild).rounds() as rounds:
+        async with self.config.guild(guild).rounds() as rounds:
             submissions = rounds[week_start]["submissions"]
             duplicate = next(
                 (
@@ -1488,25 +1895,25 @@ class MusicLeague(commands.Cog):
                         [song],
                         identity=identity,
                         normalized_url=normalized_url,
+                        title=identified_title,
+                        artist=identified_artist,
                     )
                 ),
                 None,
             )
-            if duplicate is not None and duplicate["user_id"] != ctx.author.id:
-                await self._send_embed(
-                    ctx,
+            if duplicate is not None and duplicate["user_id"] != user_id:
+                return (
                     "🎶 Track already played",
-                    "That song has already been submitted. Please find another song.",
-                    colour=EMBED_WARNING,
-                    ephemeral=True,
+                    "Great minds think alike! That track is already in this week's "
+                    "lineup. Pick another song so we can keep the mix full of surprises.",
+                    EMBED_WARNING,
                 )
-                return
             existing = next(
-                (song for song in submissions if song["user_id"] == ctx.author.id),
+                (song for song in submissions if song["user_id"] == user_id),
                 None,
             )
             song_data = {
-                "user_id": ctx.author.id,
+                "user_id": user_id,
                 "title": submitted_title,
                 "url": normalized_url,
                 "original_url": url,
@@ -1518,24 +1925,45 @@ class MusicLeague(commands.Cog):
                 "artwork_url": artwork_url,
                 "spotify_url": spotify_url,
                 "youtube_music_url": youtube_music_url,
-                "spotify_search_url": spotify_search_url,
-                "youtube_music_search_url": youtube_music_search_url,
             }
             if existing is None:
                 submissions.append(song_data)
-                response = "Your song was added to the playlist."
+                response = (
+                    "You're in! Your song is on this week's lineup. We can't wait "
+                    "to hear what everyone brings. 🎧"
+                )
                 title = "🎉 Song added"
             else:
                 existing.update(song_data)
-                response = "Your playlist submission was updated."
+                response = "New pick, new vibes! Your previous song has been replaced."
                 title = "🔄 Submission updated"
 
+        return title, response, EMBED_SUCCESS
+
+    @musicleague.command()
+    async def submit(self, ctx, url: str):
+        """Submit or replace your song during the submission phase."""
+        if ctx.interaction is None:
+            await self._send_embed(
+                ctx,
+                "🔒 Submit privately",
+                "Use the `/musicleague submit` slash command or the Submit a song "
+                "button to submit your song privately.",
+                colour=EMBED_WARNING,
+            )
+            return
+
+        title, description, colour = await self._process_submission(
+            ctx.guild,
+            ctx.author.id,
+            url,
+        )
         await self._send_embed(
             ctx,
             title,
-            response,
-            colour=EMBED_SUCCESS,
-            ephemeral=ctx.interaction is not None,
+            description,
+            colour=colour,
+            ephemeral=True,
         )
 
     @musicleague.command()
@@ -1604,13 +2032,15 @@ class MusicLeague(commands.Cog):
         if winners:
             winner_list = ", ".join(f"<@{winner_id}>" for winner_id in winners)
             header = (
-                f"Results for the week of {completed_week_start}. "
-                f"Winner(s): {winner_list}\n"
+                f"## 🎉 THE RESULTS ARE IN\n"
+                f"**Week of {completed_week_start}** · "
+                f"Congratulations, {winner_list}!\n\n"
             )
         else:
             header = (
-                f"Results for the week of {completed_week_start}. "
-                "No votes were cast.\n"
+                f"## 🎉 THE RESULTS ARE IN\n"
+                f"**Week of {completed_week_start}**\n"
+                "No votes were cast this round. The next playlist is yours to shape!\n\n"
             )
 
         pages = list(pagify(header + "\n".join(entries), page_length=3500))
@@ -1683,7 +2113,11 @@ class MusicLeague(commands.Cog):
                 else:
                     target_round["prompt"] = prompt
                     target_round["prompt_author_id"] = ctx.author.id
-                    response = f"Prompt set for the week of {target_week_start}."
+                    response = (
+                        f"Your theme is locked in for the week of "
+                        f"**{target_week_start}**. Start thinking about the song "
+                        "that will set the mood!"
+                    )
 
         if error is not None:
             await self._send_embed(
@@ -1745,6 +2179,10 @@ class MusicLeague(commands.Cog):
                 ephemeral=True,
             )
         elif response is not None:
+            response = (
+                f"{response}\n\n"
+                "Your ballot stays private until results day. 🎶"
+            )
             await self._send_embed(
                 ctx,
                 "✅ Vote recorded",
@@ -1795,6 +2233,10 @@ class MusicLeague(commands.Cog):
                 ephemeral=True,
             )
         elif response is not None:
+            response = (
+                f"{response}\n\n"
+                "Your ballot stays private until results day. 🎶"
+            )
             await self._send_embed(
                 ctx,
                 "↩️ Vote removed",

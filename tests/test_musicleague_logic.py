@@ -2,7 +2,6 @@ import unittest
 from datetime import date
 
 from MusicLeague.logic import (
-    build_track_search_links,
     cast_vote,
     get_playlist_links,
     get_prompt_target_week,
@@ -108,14 +107,43 @@ class URLNormalizationTests(unittest.TestCase):
 
         self.assertEqual(
             get_playlist_links(spotify_song),
-            [("Spotify", "https://open.spotify.com/track/abc123?si=tracking")],
+            [("Spotify", "https://open.spotify.com/track/abc123")],
         )
         self.assertEqual(
             get_playlist_links(youtube_song),
             [("YouTube Music", "https://music.youtube.com/watch?v=video123")],
         )
 
-    def test_playlist_links_include_search_fallbacks_when_platform_matches_are_missing(self):
+    def test_native_platform_links_only_include_positive_cross_platform_matches(self):
+        spotify_song = {
+            "platform": "spotify",
+            "original_url": "https://open.spotify.com/track/abc123",
+            "normalized_url": "https://open.spotify.com/track/abc123",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+        }
+        youtube_song = {
+            "platform": "youtube",
+            "original_url": "https://youtu.be/video123",
+            "normalized_url": "https://music.youtube.com/watch?v=video123",
+            "spotify_url": "https://open.spotify.com/track/abc123",
+        }
+
+        self.assertEqual(
+            get_playlist_links(spotify_song),
+            [
+                ("Spotify", "https://open.spotify.com/track/abc123"),
+                ("YouTube Music", "https://music.youtube.com/watch?v=video123"),
+            ],
+        )
+        self.assertEqual(
+            get_playlist_links(youtube_song),
+            [
+                ("YouTube Music", "https://music.youtube.com/watch?v=video123"),
+                ("Spotify", "https://open.spotify.com/track/abc123"),
+            ],
+        )
+
+    def test_native_platform_links_omit_original_and_search_fallbacks(self):
         song = {
             "title": "Never Gonna Give You Up",
             "artist": "Rick Astley",
@@ -128,14 +156,24 @@ class URLNormalizationTests(unittest.TestCase):
 
         self.assertEqual(
             get_playlist_links(song),
+            [("YouTube Music", "https://music.youtube.com/watch?v=video123")],
+        )
+
+    def test_non_native_original_is_kept_and_invalid_provider_links_are_omitted(self):
+        song = {
+            "original_url": "https://soundcloud.com/artist/song",
+            "spotify_url": "https://open.spotify.com/track/abc123",
+            "youtube_music_url": "https://example.com/song",
+        }
+        self.assertEqual(
+            get_playlist_links(song),
             [
-                ("Spotify Search", song["spotify_search_url"]),
-                ("YouTube Music Search", song["youtube_music_search_url"]),
-                ("Original", song["original_url"]),
+                ("Spotify", "https://open.spotify.com/track/abc123"),
+                ("Original", "https://soundcloud.com/artist/song"),
             ],
         )
 
-    def test_playlist_links_keep_distinct_original_and_skip_non_https_links(self):
+    def test_playlist_links_skip_non_https_provider_links(self):
         song = {
             "original_url": "https://soundcloud.com/artist/song",
             "spotify_url": "https://open.spotify.com/track/abc123",
@@ -149,7 +187,7 @@ class URLNormalizationTests(unittest.TestCase):
             ],
         )
 
-    def test_songlink_metadata_prefers_youtube_music_and_rejects_bad_provider_urls(self):
+    def test_songlink_metadata_requires_source_match_and_song_entities(self):
         payload = {
             "entityUniqueId": "SPOTIFY_SONG::track123",
             "entitiesByUniqueId": {
@@ -159,20 +197,31 @@ class URLNormalizationTests(unittest.TestCase):
                     "artistName": "Artist",
                     "albumName": "Album",
                     "thumbnailUrl": "https://i.scdn.co/image/art",
-                }
+                },
+                "YOUTUBE_MUSIC_SONG::music123": {"type": "song"},
             },
             "linksByPlatform": {
-                "spotify": {"url": "https://open.spotify.com/track/track123"},
-                "youtubeMusic": {
-                    "url": "https://music.youtube.com/watch?v=music123"
+                "spotify": {
+                    "url": "https://open.spotify.com/track/track123",
+                    "entityUniqueId": "SPOTIFY_SONG::track123",
                 },
-                "youtube": {"url": "https://www.youtube.com/watch?v=video123"},
+                "youtubeMusic": {
+                    "url": "https://music.youtube.com/watch?v=music123",
+                    "entityUniqueId": "YOUTUBE_MUSIC_SONG::music123",
+                },
+                "youtube": {
+                    "url": "https://www.youtube.com/watch?v=video123",
+                    "entityUniqueId": "SPOTIFY_SONG::track123",
+                },
                 "appleMusic": {"url": "javascript:alert(1)"},
             },
         }
 
         self.assertEqual(
-            get_songlink_metadata(payload),
+            get_songlink_metadata(
+                payload,
+                "https://open.spotify.com/track/track123",
+            ),
             {
                 "title": "Track",
                 "artist": "Artist",
@@ -183,22 +232,51 @@ class URLNormalizationTests(unittest.TestCase):
             },
         )
 
-    def test_search_links_remove_video_suffixes_and_include_artist(self):
-        self.assertEqual(
-            build_track_search_links(
-                "Never Gonna Give You Up (Official Video) (4K Remaster)",
-                "Rick Astley",
-            ),
-            {
-                "spotify_search_url": (
-                    "https://open.spotify.com/search/"
-                    "Never+Gonna+Give+You+Up+Rick+Astley"
-                ),
-                "youtube_music_search_url": (
-                    "https://music.youtube.com/search?q="
-                    "Never+Gonna+Give+You+Up+Rick+Astley"
-                ),
+    def test_songlink_metadata_rejects_source_mismatch(self):
+        payload = {
+            "entityUniqueId": "SPOTIFY_SONG::track123",
+            "entitiesByUniqueId": {
+                "SPOTIFY_SONG::track123": {"type": "song", "title": "Track"},
             },
+            "linksByPlatform": {
+                "spotify": {
+                    "url": "https://open.spotify.com/track/anothertrack",
+                    "entityUniqueId": "SPOTIFY_SONG::track123",
+                },
+            },
+        }
+
+        self.assertEqual(
+            get_songlink_metadata(
+                payload,
+                "https://open.spotify.com/track/track123",
+            ),
+            {},
+        )
+
+    def test_variant_and_other_performer_titles_are_duplicates(self):
+        submissions = [
+            {
+                "title": "Midnight Song (Live at Wembley)",
+                "artist": "The Original Artist",
+            }
+        ]
+        self.assertTrue(
+            is_duplicate_submission(
+                submissions,
+                title="Midnight Song - Remastered 2011",
+                artist="Different Performer",
+            )
+        )
+
+    def test_distinct_titles_are_not_duplicates_by_title_similarity(self):
+        submissions = [{"title": "Midnight Song", "artist": "Artist"}]
+        self.assertFalse(
+            is_duplicate_submission(
+                submissions,
+                title="A Completely Different Song",
+                artist="Artist",
+            )
         )
 
     def test_resolver_url_drops_credentials_from_query_strings(self):

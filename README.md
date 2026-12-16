@@ -29,21 +29,30 @@ discord.py's `LayoutView` API, which was added in discord.py 2.6.0. Red installs
 may bundle a different discord.py version; Music League logs an explicit error
 and does not fall back to a non-interactive embed playlist if the required
 component API is unavailable. Other Music League announcements and command
-responses use branded embeds.
+responses use branded embeds. The submissions-open announcement gives the
+weekly theme a prominent headline, breaks the instructions into short sections,
+and shows a live submission deadline. Playlist entries retain their artwork
+thumbnails where available.
 
 For exact Spotify and YouTube Music cross-links, a server admin can run
 `/musicleague songlinkkey` and enter an allowlisted Song.link API key in the
 private form. Use `/musicleague songlinkkeyclear` to remove it. The key is
 stored in that server's Red configuration and is not echoed in the response or
-logged. Without a working key, the playlist provides clearly labeled Spotify
-and YouTube Music search links when track metadata is available. The keyless
-Song.link API is no longer available.
+logged. Cross-platform links are shown only when Song.link positively resolves
+the submitted track to the other platform. Spotify submissions show Spotify
+first; YouTube and YouTube Music submissions are normalized to a YouTube Music
+link. No search links are generated, and native Spotify/YouTube submissions do
+not receive a redundant "Original" link. Other music platforms retain their
+original link. Without a working API key, cross-platform links are omitted.
+Similar track titles, including common live, studio, acoustic, remaster, remix,
+and cover variants, are rejected as duplicates even when the performer differs.
+The keyless Song.link API is no longer available.
 
 ## Cogs
 
 | Package | Status | Notes |
 | --- | --- | --- |
-| `MusicLeague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The playlist's Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded embeds. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
+| `MusicLeague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded embeds. Admins can post a gallery of sample messages with `/musicleague preview`; all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Modified from [TrustyJAID/Trusty-cogs](https://github.com/TrustyJAID/Trusty-cogs/tree/master/extendedmodlog). The upstream authors and license are retained. |
 
 Installing a cog does not mean it is feature-complete. Check its cog information
