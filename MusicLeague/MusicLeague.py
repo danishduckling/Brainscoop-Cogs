@@ -394,7 +394,6 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         guild_config = self.cog.config.guild(guild)
         await guild_config.songlink_api_key.set(api_key)
         await guild_config.lookup_cache.set({})
-        self.cog._warned_missing_songlink_keys.discard(guild.id)
         await self.cog._respond_with_embed(
             interaction,
             _music_league_embed(
@@ -451,7 +450,6 @@ class MusicLeague(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
-        self._warned_missing_songlink_keys = set()
         self._dynamic_items_registered = False
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
@@ -580,13 +578,13 @@ class MusicLeague(commands.Cog):
     async def _lookup_cross_platform_track(self, guild, normalized_url, api_key):
         try:
             timeout = aiohttp.ClientTimeout(total=6)
+            params = {"url": sanitize_resolver_url(normalized_url)}
+            if api_key:
+                params["key"] = api_key
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(
                     "https://api.song.link/v1-alpha.1/links",
-                    params={
-                        "url": sanitize_resolver_url(normalized_url),
-                        "key": api_key,
-                    },
+                    params=params,
                 ) as response:
                     if response.status == 200:
                         return get_songlink_metadata(
@@ -611,15 +609,7 @@ class MusicLeague(commands.Cog):
     async def _lookup_track(self, guild, normalized_url, identity):
         guild_config = self.config.guild(guild)
         api_key = (await guild_config.songlink_api_key() or "").strip()
-        if not api_key and guild.id not in self._warned_missing_songlink_keys:
-            LOGGER.warning(
-                "Song.link API key is not configured for guild %s; cross-platform "
-                "links will not be generated.",
-                guild.id,
-            )
-            self._warned_missing_songlink_keys.add(guild.id)
-        resolver_mode = "songlink" if api_key else "metadata"
-        cache_key = f"metadata-v4:{resolver_mode}:{identity or normalized_url}"
+        cache_key = f"metadata-v5:songlink:{identity or normalized_url}"
         cache = await guild_config.lookup_cache()
         cached = cache.get(cache_key)
         now = time.time()
@@ -636,12 +626,8 @@ class MusicLeague(commands.Cog):
             "spotify_url": None,
             "youtube_music_url": None,
         }
-        resolver_task = (
-            asyncio.create_task(
-                self._lookup_cross_platform_track(guild, normalized_url, api_key)
-            )
-            if api_key
-            else None
+        resolver_task = asyncio.create_task(
+            self._lookup_cross_platform_track(guild, normalized_url, api_key)
         )
         endpoint = None
         params = {}
@@ -688,12 +674,11 @@ class MusicLeague(commands.Cog):
                     exc_info=True,
                 )
 
-        if resolver_task is not None:
-            linked_metadata = await resolver_task
-            for key, metadata_value in linked_metadata.items():
-                if key == "artwork_url" and not self._is_https_url(metadata_value):
-                    continue
-                value[key] = metadata_value
+        linked_metadata = await resolver_task
+        for key, metadata_value in linked_metadata.items():
+            if key == "artwork_url" and not self._is_https_url(metadata_value):
+                continue
+            value[key] = metadata_value
 
         has_result = any(value.values())
         has_metadata = bool(value.get("title") or value.get("artist"))
@@ -1773,12 +1758,10 @@ class MusicLeague(commands.Cog):
         guild_config = self.config.guild(ctx.guild)
         await guild_config.songlink_api_key.set(None)
         await guild_config.lookup_cache.set({})
-        self._warned_missing_songlink_keys.discard(ctx.guild.id)
         await self._send_embed(
             ctx,
             "🧹 Song.link key removed",
-            "Cross-platform links will not be shown until a Song.link API key "
-            "is configured.",
+            "Cross-platform links will continue using the keyless Song.link API.",
             colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
         )
