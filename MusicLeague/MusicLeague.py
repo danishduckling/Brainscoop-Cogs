@@ -48,6 +48,84 @@ def _music_league_embed(title, description, colour=EMBED_ACCENT):
     return embed
 
 
+def _music_league_layout_view(embed, controls=None, leading_text=None):
+    required_components = (
+        "LayoutView",
+        "Container",
+        "TextDisplay",
+        "Separator",
+        "ActionRow",
+        "MediaGallery",
+    )
+    if not all(hasattr(discord.ui, name) for name in required_components):
+        return None
+
+    view = discord.ui.LayoutView(timeout=getattr(controls, "timeout", None))
+    container = discord.ui.Container(accent_colour=embed.colour or EMBED_ACCENT)
+    banner_url = embed.image.url if embed.image else MUSIC_LEAGUE_BANNER_URL
+    container.add_item(
+        discord.ui.MediaGallery().add_item(
+            media=banner_url,
+            description="Music League · weekly song challenge",
+        )
+    )
+
+    if leading_text:
+        container.add_item(discord.ui.TextDisplay(leading_text))
+    if embed.author.name:
+        container.add_item(discord.ui.TextDisplay(f"-# {embed.author.name}"))
+    if embed.title:
+        container.add_item(discord.ui.TextDisplay(f"## {embed.title}"))
+    if embed.description:
+        container.add_item(discord.ui.TextDisplay(embed.description))
+
+    fields = embed.fields
+    if fields and (embed.title or embed.description or leading_text):
+        container.add_item(discord.ui.Separator())
+    for index, field in enumerate(fields):
+        if index:
+            container.add_item(discord.ui.Separator())
+        container.add_item(
+            discord.ui.TextDisplay(f"### {field.name}\n{field.value}")
+        )
+
+    if embed.footer.text:
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay(f"-# {embed.footer.text}"))
+
+    if controls is not None and controls.children:
+        items = list(controls.children)
+        for item in items:
+            controls.remove_item(item)
+        container.add_item(discord.ui.ActionRow(*items))
+
+    view.add_item(container)
+    return view
+
+
+async def _respond_with_music_league_embed(
+    interaction,
+    embed,
+    *,
+    content=None,
+    view=None,
+    **kwargs,
+):
+    layout_view = _music_league_layout_view(
+        embed,
+        controls=view,
+        leading_text=content,
+    )
+    if layout_view is not None:
+        return await interaction.response.send_message(view=layout_view, **kwargs)
+    return await interaction.response.send_message(
+        content=content,
+        embed=embed,
+        view=view,
+        **kwargs,
+    )
+
+
 def _submission_open_embed(
     week_start,
     timezone_name,
@@ -190,13 +268,15 @@ if hasattr(discord.ui, "DynamicItem"):
 
         async def callback(self, interaction):
             cog = interaction.client.get_cog("MusicLeague")
+            embed = _music_league_embed(
+                "🎵 Music League unavailable",
+                "The voting controls are temporarily unavailable.",
+                EMBED_ERROR,
+            )
             if cog is None:
-                await interaction.response.send_message(
-                    embed=_music_league_embed(
-                        "🎵 Music League unavailable",
-                        "The voting controls are temporarily unavailable.",
-                        EMBED_ERROR,
-                    ),
+                await _respond_with_music_league_embed(
+                    interaction,
+                    embed,
                     ephemeral=True,
                 )
                 return
@@ -226,8 +306,9 @@ if hasattr(discord.ui, "DynamicItem"):
         async def callback(self, interaction):
             cog = interaction.client.get_cog("MusicLeague")
             if cog is None:
-                await interaction.response.send_message(
-                    embed=_music_league_embed(
+                await _respond_with_music_league_embed(
+                    interaction,
+                    _music_league_embed(
                         "🎵 Music League unavailable",
                         "The submission controls are temporarily unavailable.",
                         EMBED_ERROR,
@@ -236,8 +317,9 @@ if hasattr(discord.ui, "DynamicItem"):
                 )
                 return
             if interaction.guild is None:
-                await interaction.response.send_message(
-                    embed=_music_league_embed(
+                await cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed(
                         "⚠️ Server only",
                         "Song submissions are only available in a server.",
                         EMBED_WARNING,
@@ -268,8 +350,9 @@ class SonglinkApiKeyModal(discord.ui.Modal):
     async def on_submit(self, interaction):
         guild = interaction.guild
         if guild is None or guild.id != self.guild_id:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "🔒 Configuration form expired",
                     "This form is no longer valid for this server.",
                     EMBED_WARNING,
@@ -284,8 +367,9 @@ class SonglinkApiKeyModal(discord.ui.Modal):
             permissions.administrator or permissions.manage_guild
         )
         if not is_owner and not can_manage_guild:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "⛔ Permission required",
                     "You need Manage Server permission to configure this key.",
                     EMBED_ERROR,
@@ -296,8 +380,9 @@ class SonglinkApiKeyModal(discord.ui.Modal):
 
         api_key = self.api_key_input.value.strip()
         if not api_key:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "⚠️ API key missing",
                     "The API key cannot be empty.",
                     EMBED_WARNING,
@@ -310,8 +395,9 @@ class SonglinkApiKeyModal(discord.ui.Modal):
         await guild_config.songlink_api_key.set(api_key)
         await guild_config.lookup_cache.set({})
         self.cog._warned_missing_songlink_keys.discard(guild.id)
-        await interaction.response.send_message(
-            embed=_music_league_embed(
+        await self.cog._respond_with_embed(
+            interaction,
+            _music_league_embed(
                 "✅ Song.link configured",
                 "The API key was saved for this server and will not be shown "
                 "in this response.",
@@ -337,8 +423,9 @@ class SubmitSongModal(discord.ui.Modal):
     async def on_submit(self, interaction):
         guild = interaction.guild
         if guild is None or guild.id != self.guild_id:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "🔒 Submission form expired",
                     "This form is no longer valid for this server.",
                     EMBED_WARNING,
@@ -353,9 +440,9 @@ class SubmitSongModal(discord.ui.Modal):
             interaction.user.id,
             self.url_input.value,
         )
-        await interaction.edit_original_response(
-            content=None,
-            embed=_music_league_embed(title, description, colour),
+        await self.cog._edit_original_with_embed(
+            interaction,
+            _music_league_embed(title, description, colour),
         )
 
 
@@ -384,11 +471,69 @@ class MusicLeague(commands.Cog):
         description,
         *,
         colour=EMBED_ACCENT,
+        content=None,
+        view=None,
         **kwargs,
     ):
-        return await destination.send(
-            embed=_music_league_embed(title, description, colour),
+        return await self._send_embed_object(
+            destination,
+            _music_league_embed(title, description, colour),
+            content=content,
+            view=view,
             **kwargs,
+        )
+
+    async def _send_embed_object(
+        self,
+        destination,
+        embed,
+        *,
+        content=None,
+        view=None,
+        **kwargs,
+    ):
+        layout_view = _music_league_layout_view(
+            embed,
+            controls=view,
+            leading_text=content,
+        )
+        if layout_view is not None:
+            return await destination.send(view=layout_view, **kwargs)
+        return await destination.send(
+            content=content,
+            embed=embed,
+            view=view,
+            **kwargs,
+        )
+
+    async def _respond_with_embed(
+        self,
+        interaction,
+        embed,
+        *,
+        content=None,
+        view=None,
+        **kwargs,
+    ):
+        return await _respond_with_music_league_embed(
+            interaction,
+            embed,
+            content=content,
+            view=view,
+            **kwargs,
+        )
+
+    async def _edit_original_with_embed(self, interaction, embed, view=None):
+        layout_view = _music_league_layout_view(embed, controls=view)
+        if layout_view is not None:
+            return await interaction.edit_original_response(
+                content=None,
+                view=layout_view,
+            )
+        return await interaction.edit_original_response(
+            content=None,
+            embed=embed,
+            view=view,
         )
 
     def _submission_button_view(self, preview=False):
@@ -899,8 +1044,9 @@ class MusicLeague(commands.Cog):
     async def _show_vote_options(self, interaction, week_start, song_number):
         guild = interaction.guild
         if guild is None:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "⚠️ Server only",
                     "Music League voting is only available in a server.",
                     EMBED_WARNING,
@@ -958,9 +1104,9 @@ class MusicLeague(commands.Cog):
                     title = "🗳️ Cast your vote"
                     colour = EMBED_ACCENT
 
-        await interaction.edit_original_response(
-            content=None,
-            embed=_music_league_embed(title, response, colour),
+        await self._edit_original_with_embed(
+            interaction,
+            _music_league_embed(title, response, colour),
             view=view,
         )
 
@@ -973,8 +1119,9 @@ class MusicLeague(commands.Cog):
     ):
         guild = interaction.guild
         if guild is None:
-            await interaction.response.send_message(
-                embed=_music_league_embed(
+            await self._respond_with_embed(
+                interaction,
+                _music_league_embed(
                     "⚠️ Server only",
                     "Music League voting is only available in a server.",
                     EMBED_WARNING,
@@ -1024,10 +1171,9 @@ class MusicLeague(commands.Cog):
                 )
                 colour = EMBED_SUCCESS
 
-        await interaction.edit_original_response(
-            content=None,
-            embed=_music_league_embed(title, response, colour),
-            view=None,
+        await self._edit_original_with_embed(
+            interaction,
+            _music_league_embed(title, response, colour),
         )
 
     async def _publish_playlist(
@@ -1295,9 +1441,10 @@ class MusicLeague(commands.Cog):
                 self._dynamic_items_registered,
             )
             try:
-                await channel.send(
+                await self._send_embed_object(
+                    channel,
+                    announcement_embed,
                     content=announcement_content,
-                    embed=announcement_embed,
                     view=self._submission_button_view(),
                     allowed_mentions=allowed_mentions,
                 )
@@ -1368,8 +1515,9 @@ class MusicLeague(commands.Cog):
             embed.set_footer(
                 text="PREVIEW ONLY · Sample content; no songs or votes are saved."
             )
-            await ctx.send(
-                embed=embed,
+            await self._send_embed_object(
+                ctx,
+                embed,
                 view=view,
                 allowed_mentions=allowed_mentions,
             )
