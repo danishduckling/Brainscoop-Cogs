@@ -32,6 +32,74 @@ from .logic import (
 LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
 
 
+class VoteAllocationButton(discord.ui.Button):
+    def __init__(self, cog, week_start, song_number, points):
+        label = (
+            "Remove vote"
+            if points is None
+            else f"{points} point{'s' if points != 1 else ''}"
+        )
+        style = (
+            discord.ButtonStyle.secondary
+            if points is None
+            else discord.ButtonStyle.primary
+        )
+        super().__init__(label=label, style=style)
+        self.cog = cog
+        self.week_start = week_start
+        self.song_number = song_number
+        self.points = points
+
+    async def callback(self, interaction):
+        await self.cog._save_button_vote(
+            interaction,
+            self.week_start,
+            self.song_number,
+            self.points,
+        )
+
+
+class VoteAllocationView(discord.ui.View):
+    def __init__(self, cog, week_start, song_number):
+        super().__init__(timeout=300)
+        for points in (1, 2, 3, None):
+            self.add_item(VoteAllocationButton(cog, week_start, song_number, points))
+
+
+if hasattr(discord.ui, "DynamicItem"):
+    class PlaylistVoteButton(
+        discord.ui.DynamicItem[discord.ui.Button],
+        template=r"^mlv:(?P<week_start>\d{4}-\d{2}-\d{2}):(?P<song_number>\d+)$",
+    ):
+        def __init__(self, week_start, song_number):
+            self.week_start = week_start
+            self.song_number = song_number
+            button = discord.ui.Button(
+                label="Vote",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"mlv:{week_start}:{song_number}",
+            )
+            super().__init__(button)
+
+        @classmethod
+        async def from_custom_id(cls, _interaction, _item, match):
+            return cls(match["week_start"], int(match["song_number"]))
+
+        async def callback(self, interaction):
+            cog = interaction.client.get_cog("MusicLeague")
+            if cog is None:
+                await interaction.response.send_message(
+                    "Music League is unavailable.",
+                    ephemeral=True,
+                )
+                return
+            await cog._show_vote_options(
+                interaction,
+                self.week_start,
+                self.song_number,
+            )
+
+
 class SonglinkApiKeyModal(discord.ui.Modal):
     """Privately collect the server's Song.link API key."""
 
@@ -93,6 +161,7 @@ class MusicLeague(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._warned_missing_songlink_keys = set()
+        self._vote_buttons_registered = False
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
             announcement_channel_id=None,
@@ -107,19 +176,25 @@ class MusicLeague(commands.Cog):
     async def cog_load(self):
         if self._components_v2_available():
             LOGGER.info(
-                "Music League playlist Components V2 is enabled with discord.py %s",
+                "Music League playlist Components V2 and vote buttons are enabled "
+                "with discord.py %s",
                 getattr(discord, "__version__", "unknown"),
             )
+            self.bot.add_dynamic_items(PlaylistVoteButton)
+            self._vote_buttons_registered = True
         else:
             LOGGER.error(
-                "Music League playlist announcements require discord.py 2.6.0+ "
-                "Components V2 APIs; found discord.py %s. No embed fallback will be used.",
+                "Music League playlist announcements and vote buttons require "
+                "discord.py 2.6.0+ Components V2 and dynamic item APIs; found "
+                "discord.py %s. No embed fallback will be used.",
                 getattr(discord, "__version__", "unknown"),
             )
         self.weekly_schedule.start()
 
     async def cog_unload(self):
         self.weekly_schedule.cancel()
+        if self._vote_buttons_registered:
+            self.bot.remove_dynamic_items(PlaylistVoteButton)
 
     async def _lookup_cross_platform_track(self, guild, normalized_url, api_key):
         try:
@@ -335,8 +410,7 @@ class MusicLeague(commands.Cog):
                 song["youtube_music_search_url"] = None
             song["normalized_url"] = normalized_url
 
-    @staticmethod
-    def _components_v2_available():
+    def _components_v2_available(self):
         return all(
             hasattr(discord.ui, name)
             for name in (
@@ -344,9 +418,14 @@ class MusicLeague(commands.Cog):
                 "Container",
                 "Section",
                 "TextDisplay",
-                "Thumbnail",
                 "Separator",
+                "DynamicItem",
+                "Button",
+                "ActionRow",
             )
+        ) and all(
+            hasattr(self.bot, name)
+            for name in ("add_dynamic_items", "remove_dynamic_items")
         )
 
     @staticmethod
@@ -400,7 +479,8 @@ class MusicLeague(commands.Cog):
     ):
         if not self._components_v2_available():
             raise RuntimeError(
-                "Music League Components V2 requires discord.py 2.6.0 or newer."
+                "Playlist voting requires discord.py 2.6.0 or newer with "
+                "Components V2 and dynamic item support."
             )
 
         accent = discord.Colour.from_rgb(139, 92, 246)
@@ -432,7 +512,7 @@ class MusicLeague(commands.Cog):
         for number, song in enumerate(submissions, start=1):
             entry_text = self._submission_component_text(number, song)
             if current_page and (
-                len(current_page) >= 10
+                len(current_page) >= 5
                 or current_page_length + len(entry_text) > max_page_text
             ):
                 pages.append(current_page)
@@ -474,20 +554,30 @@ class MusicLeague(commands.Cog):
                 group_container = discord.ui.Container(accent_colour=accent)
                 for number, song, entry_text in group:
                     text = discord.ui.TextDisplay(entry_text)
+                    vote_button = PlaylistVoteButton(week_start, number)
                     artwork = song.get("artwork_url")
                     if self._is_https_url(artwork):
-                        section = discord.ui.Section(
-                            text,
-                            accessory=discord.ui.Thumbnail(
-                                media=artwork,
-                                description=(
-                                    f"Artwork for {str(song.get('title', 'track'))[:240]}"
+                        group_container.add_item(
+                            discord.ui.Section(
+                                text,
+                                accessory=discord.ui.Thumbnail(
+                                    media=artwork,
+                                    description=(
+                                        f"Artwork for {str(song.get('title', 'track'))[:240]}"
+                                    ),
                                 ),
-                            ),
+                            )
                         )
-                        group_container.add_item(section)
+                        group_container.add_item(
+                            discord.ui.ActionRow(vote_button)
+                        )
                     else:
-                        group_container.add_item(text)
+                        group_container.add_item(
+                            discord.ui.Section(
+                                text,
+                                accessory=vote_button,
+                            )
+                        )
                 view.add_item(group_container)
 
             if page_index == len(pages) - 1:
@@ -526,8 +616,9 @@ class MusicLeague(commands.Cog):
     ):
         if not self._components_v2_available():
             await ctx.send(
-                "Playlist display requires discord.py 2.6.0 or newer with "
-                "Components V2 support. Check the bot's Music League logs.",
+                "Playlist voting requires discord.py 2.6.0 or newer with "
+                "Components V2 and dynamic item support. Check the bot's "
+                "Music League logs.",
                 ephemeral=True,
             )
             return
@@ -555,6 +646,93 @@ class MusicLeague(commands.Cog):
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
+
+    async def _show_vote_options(self, interaction, week_start, song_number):
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "Music League voting is only available in a server.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        current_week_start, phase, _ = await self._get_weekly_state(guild)
+        view = None
+        if phase != "voting" or current_week_start != week_start:
+            response = "Voting is only open for the current playlist."
+        else:
+            rounds = await self.config.guild(guild).rounds()
+            round_data = rounds.get(week_start)
+            submissions = round_data.get("submissions", []) if round_data else []
+            if song_number < 1 or song_number > len(submissions):
+                response = "That song is no longer in the current playlist."
+            else:
+                song = submissions[song_number - 1]
+                if str(song["user_id"]) == str(interaction.user.id):
+                    response = "You can't vote for your own submission."
+                else:
+                    ballot = round_data.get("votes", {}).get(
+                        str(interaction.user.id),
+                        {},
+                    )
+                    current_points = ballot.get(str(song["user_id"]), 0)
+                    total_points = sum(ballot.values())
+                    title = discord.utils.escape_markdown(
+                        str(song.get("title") or "Unknown title")[:150]
+                    )
+                    response = (
+                        f"Choose points for **{title}** (song {song_number}). "
+                        f"Your ballot currently uses {total_points}/7 points. "
+                        f"This song has {current_points} point(s)."
+                    )
+                    view = VoteAllocationView(self, week_start, song_number)
+
+        await interaction.edit_original_response(content=response, view=view)
+
+    async def _save_button_vote(
+        self,
+        interaction,
+        week_start,
+        song_number,
+        points,
+    ):
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "Music League voting is only available in a server.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        current_week_start, phase, _ = await self._get_weekly_state(guild)
+        if phase != "voting" or current_week_start != week_start:
+            response = "Voting is only open for the current playlist."
+        else:
+            error = None
+            response = None
+            async with self.config.guild(guild).rounds() as rounds:
+                current_round = rounds.get(week_start)
+                if current_round is None:
+                    error = "That playlist is no longer available."
+                elif points is None:
+                    error, response = remove_vote(
+                        current_round,
+                        interaction.user.id,
+                        song_number,
+                    )
+                else:
+                    error, response = cast_vote(
+                        current_round,
+                        interaction.user.id,
+                        song_number,
+                        points,
+                    )
+            if error is not None:
+                response = error
+
+        await interaction.edit_original_response(content=response, view=None)
 
     async def _publish_playlist(
         self,
