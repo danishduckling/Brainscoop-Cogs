@@ -974,7 +974,7 @@ class GuildStats(commands.Cog):
                     },
                 )
                 return {
-                    "server_lookback": {  # type: messages/hours
+                    "server_lookback": {  # shape: messages/hours
                         "text": sum(
                             all_channels_data[channel_id]["total_messages_members"].get(
                                 str(_object.id),
@@ -1048,7 +1048,7 @@ class GuildStats(commands.Cog):
                         )
                         for delta in (1, 7, 30)
                     },
-                    "server_ranks": {  # type: rank #
+                    "server_ranks": {  # shape: rank #
                         "text": (
                             (members_messages_sorted.index(str(_object.id)) + 1)
                             if str(_object.id) in members_messages_sorted
@@ -1061,7 +1061,7 @@ class GuildStats(commands.Cog):
                         ),
                     },
                     "top_channels_and_activity": {
-                        "text": {  # type: {channel, messages}
+                        "text": {  # shape: {channel, messages}
                             "channel": (
                                 top_messages_channels.most_common(1)[0][0]
                                 if top_messages_channels
@@ -1075,7 +1075,7 @@ class GuildStats(commands.Cog):
                                 else None
                             ),
                         },
-                        "voice": {  # type: {channel, hours}
+                        "voice": {  # shape: {channel, hours}
                             "channel": (
                                 top_voice_channels.most_common(1)[0][0]
                                 if top_voice_channels
@@ -1099,7 +1099,7 @@ class GuildStats(commands.Cog):
                                 else None
                             ),
                         },
-                        "activity": {  # type: {activity, hours}
+                        "activity": {  # shape: {activity, hours}
                             "activity": (
                                 top_activities.most_common(1)[0][0]
                                 if top_activities and top_activities.most_common(1)[0][1] > 0
@@ -1305,7 +1305,7 @@ class GuildStats(commands.Cog):
                 ],
             )
             return {
-                "server_lookback": {  # type: messages/hours
+                "server_lookback": {  # shape: messages/hours
                     "text": sum(
                         all_channels_data[channel_id]["total_messages_members"].get(
                             str(member.id),
@@ -1385,7 +1385,7 @@ class GuildStats(commands.Cog):
                     )
                     for delta in (1, 7, 30)
                 },
-                "server_ranks": {  # type: rank #
+                "server_ranks": {  # shape: rank #
                     "text": (
                         (roles_messages_sorted.index(str(_object.id)) + 1)
                         if str(_object.id) in roles_messages_sorted
@@ -1398,7 +1398,7 @@ class GuildStats(commands.Cog):
                     ),
                 },
                 "top_channels_and_activity": {
-                    "text": {  # type: {channel, messages}
+                    "text": {  # shape: {channel, messages}
                         "channel": (
                             top_messages_channels.most_common(1)[0][0]
                             if top_messages_channels
@@ -1412,7 +1412,7 @@ class GuildStats(commands.Cog):
                             else None
                         ),
                     },
-                    "voice": {  # type: {channel, hours}
+                    "voice": {  # shape: {channel, hours}
                         "channel": (
                             top_voice_channels.most_common(1)[0][0]
                             if top_voice_channels and top_voice_channels.most_common(1)[0][1] > 0
@@ -1434,7 +1434,7 @@ class GuildStats(commands.Cog):
                             else None
                         ),
                     },
-                    "activity": {  # type: {activity, hours}
+                    "activity": {  # shape: {activity, hours}
                         "activity": (
                             top_activities.most_common(1)[0][0]
                             if top_activities and top_activities.most_common(1)[0][1] > 0
@@ -1568,7 +1568,7 @@ class GuildStats(commands.Cog):
             )
             if _type is None:
                 return {
-                    "server_lookback": {  # type: messages/hours
+                    "server_lookback": {  # shape: messages/hours
                         "text": sum(
                             all_channels_data[channel_id][f"total_{members_type_key}messages"]
                             for channel_id in all_channels_data
@@ -1638,7 +1638,7 @@ class GuildStats(commands.Cog):
                         )
                         for delta in (1, 7, 30)
                     },
-                    "top_members": {  # type: (member, messages/hours)
+                    "top_members": {  # shape: (member, messages/hours)
                         "text": {
                             "member": (
                                 int(members_messages_counter.most_common(1)[0][0])
@@ -1678,7 +1678,7 @@ class GuildStats(commands.Cog):
                             ),
                         },
                     },
-                    "top_channels": {  # type: (channel, messages/hours)
+                    "top_channels": {  # shape: (channel, messages/hours)
                         "text": {
                             "channel": (
                                 int(top_messages_channels.most_common(1)[0][0])
@@ -2405,7 +2405,7 @@ class GuildStats(commands.Cog):
                 },
             )
             return {
-                "server_lookback": {  # type: messages/hours
+                "server_lookback": {  # shape: messages/hours
                     "text": sum(
                         all_channels_data[channel_id][f"total_{members_type_key}messages"]
                         for channel_id in [
@@ -2485,7 +2485,7 @@ class GuildStats(commands.Cog):
                     )
                     for delta in (1, 7, 30)
                 },
-                "top_members": {  # type: (member, messages/hours)
+                "top_members": {  # shape: (member, messages/hours)
                     "text": {
                         "member": (
                             int(members_messages_counter.most_common(1)[0][0])
@@ -2525,7 +2525,7 @@ class GuildStats(commands.Cog):
                         ),
                     },
                 },
-                "top_channels": {  # type: (channel, messages/hours)
+                "top_channels": {  # shape: (channel, messages/hours)
                     "text": {
                         "channel": (
                             int(top_messages_channels.most_common(1)[0][0])
