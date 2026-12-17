@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from MusicLeague.logic import (
+from musicleague.logic import (
     cast_vote,
     get_playlist_links,
     get_prompt_target_week,

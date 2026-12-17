@@ -28,7 +28,7 @@ from .logic import (
     sanitize_resolver_url,
 )
 
-LOGGER = getLogger("red.brainscoop-cogs.MusicLeague")
+LOGGER = getLogger("red.brainscoop-cogs.musicleague")
 
 EMBED_ACCENT = discord.Colour.from_rgb(139, 92, 246)
 EMBED_SUCCESS = discord.Colour.from_rgb(66, 186, 120)
@@ -36,7 +36,7 @@ EMBED_WARNING = discord.Colour.from_rgb(242, 170, 61)
 EMBED_ERROR = discord.Colour.from_rgb(222, 82, 82)
 MUSIC_LEAGUE_BANNER_URL = (
     "https://raw.githubusercontent.com/danishduckling/Brainscoop-Cogs/main/"
-    "MusicLeague/assets/music-league-banner.png"
+    "musicleague/assets/music-league-banner.png"
 )
 
 
@@ -267,7 +267,7 @@ if hasattr(discord.ui, "DynamicItem"):
             return cls(match["week_start"], int(match["song_number"]))
 
         async def callback(self, interaction):
-            cog = interaction.client.get_cog("MusicLeague")
+            cog = interaction.client.get_cog("musicleague")
             embed = _music_league_embed(
                 "🎵 Music League unavailable",
                 "The voting controls are temporarily unavailable.",
@@ -304,7 +304,7 @@ if hasattr(discord.ui, "DynamicItem"):
             return cls()
 
         async def callback(self, interaction):
-            cog = interaction.client.get_cog("MusicLeague")
+            cog = interaction.client.get_cog("musicleague")
             if cog is None:
                 await _respond_with_music_league_embed(
                     interaction,
@@ -446,7 +446,7 @@ class SubmitSongModal(discord.ui.Modal):
         )
 
 
-class MusicLeague(commands.Cog):
+class MusicLeague(commands.Cog, name="musicleague"):
     """Server-specific Music League commands."""
 
     def __init__(self, bot):

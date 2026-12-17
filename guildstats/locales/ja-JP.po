@@ -1,0 +1,408 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: aaa3a-cogs\n"
+"POT-Creation-Date: 2024-07-20 22:14+0200\n"
+"PO-Revision-Date: 2024-07-20 20:25\n"
+"Last-Translator: \n"
+"Language-Team: Japanese\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: redgettext 3.4.2\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Crowdin-Project: aaa3a-cogs\n"
+"X-Crowdin-Project-ID: 531090\n"
+"X-Crowdin-Language: ja\n"
+"X-Crowdin-File: /[AAA3A-AAA3A.AAA3A-cogs] main/guildstats/locales/messages.pot\n"
+"X-Crowdin-File-ID: 271\n"
+"Language: ja_JP\n"
+
+#: guildstats\guildstats.py:68
+msgid "No member/category/text channel/voice channel found."
+msgstr "メンバー/カテゴリー/テキストチャンネル/ボイスチャンネルが見つかりません。"
+
+#: guildstats\guildstats.py:74
+#, docstring
+msgid "A cog to generate images with messages and voice stats, for members, roles, guilds, categories, text channels, voice channels and activities!"
+msgstr "メンバー、ロール、ギルド、カテゴリー、テキスト・チャンネル、ボイス・チャンネル、アクティビティ用の、メッセージとボイスの統計情報を含む画像を生成するための歯車です！"
+
+#: guildstats\guildstats.py:2944
+msgid "Role {_object.name}"
+msgstr "役割 {_object.name}"
+
+#: guildstats\guildstats.py:2951
+msgid "Guild Stats"
+msgstr "ギルドの統計"
+
+#: guildstats\guildstats.py:2966
+msgid "Messages Stats"
+msgstr "メッセージの統計"
+
+#: guildstats\guildstats.py:2973
+msgid "Voice Stats"
+msgstr "声の統計"
+
+#: guildstats\guildstats.py:2979
+msgid "Activities Stats"
+msgstr "アクティビティ統計"
+
+#: guildstats\guildstats.py:2988
+msgid "Top Stats"
+msgstr "トップ統計"
+
+#: guildstats\guildstats.py:2996
+msgid "Activity - {activity_name}"
+msgstr "活動 - {activity_name}"
+
+#: guildstats\guildstats.py:3008
+msgid "Category - {_object.name}"
+msgstr "カテゴリー - {_object.name}"
+
+#: guildstats\guildstats.py:3094 guildstats\guildstats.py:3128
+msgid "Created On"
+msgstr "作成日"
+
+#: guildstats\guildstats.py:3109
+msgid "Joined On"
+msgstr "参加"
+
+#: guildstats\guildstats.py:3226 guildstats\guildstats.py:3904
+#: guildstats\guildstats.py:4746 guildstats\guildstats.py:4806
+#: guildstats\guildstats.py:4857 guildstats\guildstats.py:4874
+#: guildstats\guildstats.py:5337 guildstats\guildstats.py:5556
+msgid "Graphic"
+msgstr "グラフィック"
+
+#: guildstats\guildstats.py:3291 guildstats\guildstats.py:4264
+#: guildstats\guildstats.py:4526 guildstats\guildstats.py:5205
+#: guildstats\guildstats.py:5424
+msgid "Contributors"
+msgstr "投稿者"
+
+#: guildstats\guildstats.py:3499 guildstats\guildstats.py:5592
+#: guildstats\guildstats.py:5634
+msgid "Tracking data in this server for {interval_string}."
+msgstr "このサーバーの追跡データは、 {interval_string}。"
+
+#: guildstats\guildstats.py:3508 guildstats\guildstats.py:5601
+#: guildstats\guildstats.py:5643
+msgid "Only {members_type} are taken into account."
+msgstr "{members_type} のみが考慮される。"
+
+#: guildstats\guildstats.py:3640 guildstats\guildstats.py:3922
+#: guildstats\guildstats.py:4185 guildstats\guildstats.py:4447
+#: guildstats\guildstats.py:4891 guildstats\guildstats.py:5135
+#: guildstats\guildstats.py:5354
+msgid "Server Lookback"
+msgstr "サーバー・ルックバック"
+
+#: guildstats\guildstats.py:3650 guildstats\guildstats.py:3933
+#: guildstats\guildstats.py:4901
+msgid "Text"
+msgstr "テキスト"
+
+#: guildstats\guildstats.py:3661 guildstats\guildstats.py:3805
+#: guildstats\guildstats.py:3947 guildstats\guildstats.py:4765
+#: guildstats\guildstats.py:4912
+msgid "Voice"
+msgstr "声"
+
+#: guildstats\guildstats.py:3674 guildstats\guildstats.py:3962
+#: guildstats\guildstats.py:4210 guildstats\guildstats.py:4765
+#: guildstats\guildstats.py:4925 guildstats\guildstats.py:5160
+msgid "Messages"
+msgstr "メッセージ"
+
+#: guildstats\guildstats.py:3684 guildstats\guildstats.py:3729
+#: guildstats\guildstats.py:3973 guildstats\guildstats.py:4027
+#: guildstats\guildstats.py:4221 guildstats\guildstats.py:4275
+#: guildstats\guildstats.py:4483 guildstats\guildstats.py:4537
+#: guildstats\guildstats.py:4935 guildstats\guildstats.py:4980
+#: guildstats\guildstats.py:5170 guildstats\guildstats.py:5215
+#: guildstats\guildstats.py:5389 guildstats\guildstats.py:5434
+msgid "1d"
+msgstr "1d"
+
+#: guildstats\guildstats.py:3695 guildstats\guildstats.py:3740
+#: guildstats\guildstats.py:3987 guildstats\guildstats.py:4041
+#: guildstats\guildstats.py:4235 guildstats\guildstats.py:4289
+#: guildstats\guildstats.py:4497 guildstats\guildstats.py:4551
+#: guildstats\guildstats.py:4946 guildstats\guildstats.py:4991
+#: guildstats\guildstats.py:5181 guildstats\guildstats.py:5226
+#: guildstats\guildstats.py:5400 guildstats\guildstats.py:5445
+msgid "7d"
+msgstr "7d"
+
+#: guildstats\guildstats.py:3706 guildstats\guildstats.py:3752
+#: guildstats\guildstats.py:4001 guildstats\guildstats.py:4055
+#: guildstats\guildstats.py:4249 guildstats\guildstats.py:4303
+#: guildstats\guildstats.py:4511 guildstats\guildstats.py:4565
+#: guildstats\guildstats.py:4957 guildstats\guildstats.py:5003
+#: guildstats\guildstats.py:5192 guildstats\guildstats.py:5238
+#: guildstats\guildstats.py:5411 guildstats\guildstats.py:5457
+msgid "30d"
+msgstr "30d"
+
+#: guildstats\guildstats.py:3719 guildstats\guildstats.py:4016
+#: guildstats\guildstats.py:4472 guildstats\guildstats.py:4970
+#: guildstats\guildstats.py:5379
+msgid "Voice Activity"
+msgstr "音声活動"
+
+#: guildstats\guildstats.py:3782
+msgid "Server Ranks"
+msgstr "サーバーランク"
+
+#: guildstats\guildstats.py:3798 guildstats\guildstats.py:3811
+msgid "No data."
+msgstr "データはない。"
+
+#: guildstats\guildstats.py:3820
+msgid "Top Channels & Activity"
+msgstr "トップチャンネルとアクティビティ"
+
+#: guildstats\guildstats.py:4070 guildstats\guildstats.py:4822
+#: guildstats\guildstats.py:5018
+msgid "Top Members"
+msgstr "トップメンバー"
+
+#: guildstats\guildstats.py:4128 guildstats\guildstats.py:5076
+msgid "Top Channels"
+msgstr "トップチャンネル"
+
+#: guildstats\guildstats.py:4318 guildstats\guildstats.py:5272
+msgid "Top Messages Members"
+msgstr "トップメッセージ"
+
+#: guildstats\guildstats.py:4382
+msgid "Top Messages Channels"
+msgstr "トップメッセージ・チャンネル"
+
+#: guildstats\guildstats.py:4580 guildstats\guildstats.py:5491
+msgid "Top Voice Members"
+msgstr "トップ・ボイス・メンバー"
+
+#: guildstats\guildstats.py:4644
+msgid "Top Voice Channels"
+msgstr "トップ音声チャンネル"
+
+#: guildstats\guildstats.py:4709
+msgid "Top Activities (Applications)"
+msgstr "トップ・アクティビティ（アプリケーション）"
+
+#: guildstats\guildstats.py:4764
+msgid "Tope"
+msgstr "トープ"
+
+#: guildstats\guildstats.py:4765
+msgid "Members"
+msgstr "メンバー"
+
+#: guildstats\guildstats.py:4765
+msgid "Channels"
+msgstr "チャンネル"
+
+#: guildstats\guildstats.py:5253 guildstats\guildstats.py:5472
+msgid "Server Rank"
+msgstr "サーバーランク"
+
+#: guildstats\guildstats.py:5764 guildstats\guildstats.py:5804
+#: guildstats\guildstats.py:5840 guildstats\guildstats.py:5866
+#: guildstats\guildstats.py:5892 guildstats\guildstats.py:5918
+#: guildstats\guildstats.py:5947 guildstats\guildstats.py:5980
+#: guildstats\guildstats.py:6010 guildstats\guildstats.py:6041
+#: guildstats\guildstats.py:6072 guildstats\guildstats.py:6105
+msgid "This cog is disabled in this guild. Administrators can enable it with the command `{prefix}guildstats enable`."
+msgstr "このギルドではこの歯車は無効になっています。管理者はコマンド `{prefix}guildstats enable` で有効にすることができます。"
+
+#: guildstats\guildstats.py:5771 guildstats\guildstats.py:5811
+#: guildstats\guildstats.py:6112
+msgid "This user is in the ignored users list (`{prefix}guildstats ignoreme`)."
+msgstr "このユーザーは無視ユーザーリストに含まれています (`{prefix}guildstats ignoreme`)。"
+
+#: guildstats\guildstats.py:5795
+#, docstring
+msgid "Display stats for a specified member."
+msgstr "指定したメンバーの統計情報を表示します。"
+
+#: guildstats\guildstats.py:5831
+#, docstring
+msgid "Display stats for a specified role."
+msgstr "指定されたロールの統計情報を表示します。"
+
+#: guildstats\guildstats.py:5859
+#, docstring
+msgid "Display stats for this guild."
+msgstr "このギルドのステータスを表示する。"
+
+#: guildstats\guildstats.py:5885
+#, docstring
+msgid "Display stats for the messages in this guild."
+msgstr "このギルドのメッセージのステータスを表示します。"
+
+#: guildstats\guildstats.py:5911
+#, docstring
+msgid "Display stats for the voice in this guild."
+msgstr "このギルドのボイスのステータスを表示します。"
+
+#: guildstats\guildstats.py:5936
+#, docstring
+msgid "Display stats for activities in this guild."
+msgstr "このギルドでの活動の統計情報を表示します。"
+
+#: guildstats\guildstats.py:5939 guildstats\guildstats.py:6064
+#: guildstats\guildstats.py:6097
+msgid "Activities stats are disabled on this bot."
+msgstr "このボットではアクティビティ統計は無効になっています。"
+
+#: guildstats\guildstats.py:5968
+#, docstring
+msgid "Display stats for a specified category."
+msgstr "指定したカテゴリの統計情報を表示する。"
+
+#: guildstats\guildstats.py:6001
+#, docstring
+msgid "Display stats for a specified channel."
+msgstr "指定したチャンネルの統計情報を表示する。"
+
+#: guildstats\guildstats.py:6015
+msgid "Threads aren't supported by this cog."
+msgstr "スレッドはこの歯車ではサポートされていない。"
+
+#: guildstats\guildstats.py:6032
+#, docstring
+msgid "Display top stats for voice/messages members/channels."
+msgstr "音声/メッセージのメンバー/チャンネルのトップ統計情報を表示します。"
+
+#: guildstats\guildstats.py:6061
+#, docstring
+msgid "Display stats for a specific activity in this guild."
+msgstr "このギルドの特定の活動のステータスを表示する。"
+
+#: guildstats\guildstats.py:6092
+#, docstring
+msgid "Display graphic for members, roles guilds, text channels, voice channels and activities."
+msgstr "メンバー、ロールギルド、テキストチャンネル、ボイスチャンネル、アクティビティのグラフィックを表示します。"
+
+#: guildstats\guildstats.py:6128
+#, docstring
+msgid "Asking GuildStats to ignore your actions."
+msgstr "GuildStatsに自分の行動を無視するように依頼する。"
+
+#: guildstats\guildstats.py:6136
+msgid "You will no longer be seen by this cog and the data I held on you have been deleted."
+msgstr "あなたはもうこの歯車には表示されず、私が保持していたあなたのデータは削除されました。"
+
+#: guildstats\guildstats.py:6143
+msgid "You'll be seen again by this cog."
+msgstr "この歯車にまた会えるだろう。"
+
+#: guildstats\guildstats.py:6148
+#, docstring
+msgid "Ignore or unignore a specific user."
+msgstr "特定のユーザーを無視または無視解除する。"
+
+#: guildstats\guildstats.py:6155
+msgid "{user.mention} ({user.id}) will no longer be seen by this cog, and their data has been deleted."
+msgstr "{user.mention} ({user.id}) はこの歯車からは見えなくなり、そのデータは削除された。"
+
+#: guildstats\guildstats.py:6164
+msgid "{user.mention} ({user.id}) will be seen again by this cog."
+msgstr "{user.mention} ({user.id})は、この歯車によって再び見られることになる。"
+
+#: guildstats\guildstats.py:6171
+#, docstring
+msgid "Ignore or unignore a specific category."
+msgstr "特定のカテゴリーを無視または無視解除する。"
+
+#: guildstats\guildstats.py:6179
+msgid "`{category.name}` ({category.id}) will now be ignored in stats (except for the specific category one)."
+msgstr "{category.name}` ({category.id}) は統計では無視されるようになりました（特定のカテゴリーを除く）。"
+
+#: guildstats\guildstats.py:6187
+msgid "`{category.name}` ({category.id}) will no longer be ignored in stats."
+msgstr "{category.name}` ({category.id}) は統計で無視されなくなった。"
+
+#: guildstats\guildstats.py:6200
+#, docstring
+msgid "Ignore or unignore a specific channel."
+msgstr "特定のチャンネルを無視または無視解除する。"
+
+#: guildstats\guildstats.py:6206
+msgid "{channel.mention} ({channel.id}) will now be ignored in stats (except for the specific channel one)."
+msgstr "{channel.mention} ({channel.id}) は統計で無視されるようになりました（特定のチャンネルのものを除く）。"
+
+#: guildstats\guildstats.py:6214
+msgid "{channel.mention} ({channel.id}) will no longer be ignored in stats."
+msgstr "{channel.mention} ({channel.id}) は統計で無視されなくなる。"
+
+#: guildstats\guildstats.py:6222
+#, docstring
+msgid "Ignore or unignore a specific activity."
+msgstr "特定のアクティビティを無視または無視解除します。"
+
+#: guildstats\guildstats.py:6230
+msgid "The activity `{activity_name}` will now be ignored in stats (except for the specific activity one)."
+msgstr "{activity_name}`のアクティビティは統計では無視されるようになりました（特定のアクティビティを除く）。"
+
+#: guildstats\guildstats.py:6238
+msgid "The activity `{activity_name}` will no longer be ignored in stats."
+msgstr "{activity_name}`のアクティビティは統計で無視されなくなった。"
+
+#: guildstats\guildstats.py:6246
+#, docstring
+msgid "Enable or disable activities stats."
+msgstr "アクティビティ統計を有効または無効にする。"
+
+#: guildstats\guildstats.py:6252
+#, docstring
+msgid "Enable or disable by default the cog in the bot guilds."
+msgstr "ボットギルドのコグをデフォルトで有効または無効にする。"
+
+#: guildstats\guildstats.py:6258
+#, docstring
+msgid "Enable the cog in this guild/server."
+msgstr "このギルド/サーバーで歯車を有効にする。"
+
+#: guildstats\guildstats.py:6262
+msgid "GuildStats already enabled in this guild/server."
+msgstr "このギルド/サーバーではすでにGuildStatsが有効になっています。"
+
+#: guildstats\guildstats.py:6265
+msgid "GuildStats enabled in this guild/server."
+msgstr "このギルド/サーバーでGuildStatsが有効になっている。"
+
+#: guildstats\guildstats.py:6270
+#, docstring
+msgid "Disable the cog in this guild/server."
+msgstr "このギルド/サーバーのコグを無効にします。"
+
+#: guildstats\guildstats.py:6274
+msgid "GuildStats already disabled in this guild/server."
+msgstr "このギルド/サーバーではGuildStatsはすでに無効になっています。"
+
+#: guildstats\guildstats.py:6277
+msgid "GuildStats disabled in this guild/server."
+msgstr "このギルド/サーバーではGuildStatsが無効になっています。"
+
+#: guildstats\guildstats.py:6283
+#, docstring
+msgid "Get an embed for check loop status."
+msgstr "ループの状態を確認するためのエンベデッドを取得します。"
+
+#: guildstats\guildstats.py:6294
+#, docstring
+msgid "Purge Config for the current guild."
+msgstr "現在のギルドのコンフィグをパージします。"
+
+#: guildstats\guildstats.py:6299
+msgid "All GuildStats data purged for this guild."
+msgstr "このギルドのすべてのGuildStatsデータがパージされました。"
+
+#: guildstats\guildstats.py:6302
+msgid "All GuildStats activities data purged for this guild."
+msgstr "このギルドのすべてのGuildStatsアクティビティデータがパージされました。"
+
+#: guildstats\guildstats.py:6321
+msgid "All GuildStats {_type} data purged for this guild."
+msgstr "このギルドのすべてのGuildStats {_type} データがパージされました。"
