@@ -14,6 +14,13 @@ Make sure Red's Downloader cog is available, then add this repository:
 [p]load musicleague
 ```
 
+To install Restricted Access:
+
+```text
+[p]cog install brainscoop-cogs restrictedaccess
+[p]load restrictedaccess
+```
+
 To install the modified ExtendedModLog cog instead:
 
 ```text
@@ -62,6 +69,7 @@ and cover variants, are rejected as duplicates even when the performer differs.
 
 | Package | Status | Notes |
 | --- | --- | --- |
+| `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Manage Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
 | `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Modified from [TrustyJAID/Trusty-cogs](https://github.com/TrustyJAID/Trusty-cogs/tree/master/extendedmodlog). The upstream authors and license are retained. |
 | `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. The separate `AAA3A_utils` cog repository is not required. |

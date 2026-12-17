@@ -4,5 +4,5 @@
     "name": "Brain Scoop Cogs",
     "short": "Cogs developed or adapted for The Brain Scoop Discord community.",
     "description": "A collection of Red cogs developed specifically for The Brain Scoop Discord server, along with selected cogs adapted from other projects.",
-    "tags": ["brainscoop", "community", "moderation", "music"]
+    "tags": ["brainscoop", "community", "moderation", "music", "restricted"]
 }
