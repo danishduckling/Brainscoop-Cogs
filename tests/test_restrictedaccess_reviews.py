@@ -252,6 +252,55 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Channel: ID 20 (not in cache)", message)
         self.assertIn("Restricted role: Not configured", message)
 
+    def setup_channel_command(self):
+        self.guild_config.restricted_channel_id = AsyncMock(return_value=None)
+        self.guild_config.restricted_channel_id.set = AsyncMock()
+        self.guild_config.restricted_message_id = AsyncMock(return_value=None)
+        self.guild_config.restricted_message_id.set = AsyncMock()
+        self.channel.permissions_for.return_value = types.SimpleNamespace(
+            view_channel=True, send_messages=True, embed_links=True, manage_messages=True
+        )
+        self.channel.mention = "<#20>"
+        message = MagicMock()
+        message.id = 42
+        message.pin = AsyncMock()
+        message.delete = AsyncMock()
+        self.channel.send = AsyncMock(return_value=message)
+        self.cog._initialize_schedule = AsyncMock()
+        ctx = MagicMock()
+        ctx.guild = self.guild
+        ctx.interaction = None
+        ctx.send = AsyncMock()
+        return ctx, message
+
+    async def test_channel_setup_saves_after_posting_and_pinning(self):
+        ctx, message = self.setup_channel_command()
+        await self.cog.set_restricted_channel(ctx, self.channel)
+        message.pin.assert_awaited_once()
+        self.guild_config.restricted_channel_id.set.assert_awaited_once_with(20)
+        self.guild_config.restricted_message_id.set.assert_awaited_once_with(42)
+        self.assertIn("set to", ctx.send.await_args.args[0])
+
+    async def test_failed_pin_removes_post_and_explains_channel_was_not_saved(self):
+        ctx, message = self.setup_channel_command()
+        response = MagicMock(status=403, reason="Forbidden")
+        message.pin.side_effect = discord.Forbidden(response, "missing permission")
+        await self.cog.set_restricted_channel(ctx, self.channel)
+        self.channel.send.assert_awaited_once()
+        message.delete.assert_awaited_once()
+        self.guild_config.restricted_channel_id.set.assert_not_awaited()
+        self.assertIn("couldn't pin", ctx.send.await_args.args[0])
+        self.assertIn("not changed", ctx.send.await_args.args[0])
+
+    async def test_failed_pin_cleanup_reports_stray_message(self):
+        ctx, message = self.setup_channel_command()
+        response = MagicMock(status=403, reason="Forbidden")
+        message.pin.side_effect = discord.Forbidden(response, "missing permission")
+        message.delete.side_effect = discord.Forbidden(response, "missing permission")
+        await self.cog.set_restricted_channel(ctx, self.channel)
+        self.guild_config.restricted_channel_id.set.assert_not_awaited()
+        self.assertIn("delete the unpinned instructions manually", ctx.send.await_args.args[0])
+
     async def test_failed_delivery_stays_pending_and_reuses_thread_on_retry(self):
         response = MagicMock(status=403, reason="Forbidden")
         self.thread.send.side_effect = discord.Forbidden(response, "missing permission")

@@ -1377,8 +1377,9 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 )
                 await self._send_context(
                     ctx,
-                    "I couldn't update the pinned instructions. Check my "
-                    "permissions in that channel.",
+                    "I couldn't update or pin the instructions; the restricted "
+                    "channel setting was not changed. Check my channel permissions "
+                    "and the pinned-message limit.",
                 )
                 return
         else:
@@ -1388,16 +1389,40 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                     view=view,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-                await message.pin(reason="Restricted access instructions")
             except (discord.Forbidden, discord.HTTPException):
                 LOGGER.exception(
-                    "Could not post and pin restricted instructions in guild %s",
+                    "Could not post restricted instructions in guild %s",
                     ctx.guild.id,
                 )
                 await self._send_context(
                     ctx,
-                    "I couldn't post and pin the instructions. Check my "
-                    "permissions in that channel.",
+                    "I couldn't post the instructions, so the restricted channel "
+                    "was not changed. Check my channel permissions.",
+                )
+                return
+            try:
+                await message.pin(reason="Restricted access instructions")
+            except (discord.Forbidden, discord.HTTPException) as error:
+                LOGGER.exception(
+                    "Could not pin restricted instructions in guild %s",
+                    ctx.guild.id,
+                )
+                cleanup_warning = ""
+                try:
+                    await message.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    LOGGER.exception(
+                        "Could not remove unpinned restricted instructions in guild %s",
+                        ctx.guild.id,
+                    )
+                    cleanup_warning = " Please delete the unpinned instructions manually."
+                await self._send_context(
+                    ctx,
+                    "I posted the instructions but couldn't pin them, so the "
+                    "restricted channel was not changed. Check my Manage Messages "
+                    "permission and the channel's pinned-message limit. "
+                    f"Discord returned HTTP {error.status} (code {error.code})."
+                    + cleanup_warning,
                 )
                 return
 

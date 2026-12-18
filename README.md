@@ -96,6 +96,10 @@ with the follow-up button when the bot can access their review channel.
 If a review cannot find the restricted channel, `[p]restricted` shows the
 configured channel ID even when it is absent from the bot's cache; review
 threads also try to fetch the configured channel from Discord.
+Setting `/restricted channel` succeeds only after the instructions are pinned;
+the appearance of a posted message alone does not confirm the setting was saved.
+If pinning fails, check the bot's Manage Messages permission and the channel's
+pinned-message limit, then run the command again. The previous setting is retained.
 
 | Package | Status | Notes |
 | --- | --- | --- |
