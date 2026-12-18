@@ -45,7 +45,10 @@ and does not fall back to a non-interactive embed playlist if the required
 component API is unavailable. Announcements and command responses use branded
 Components V2 layouts when supported, placing the shared Music League banner
 above the message text; standard branded embeds remain as a compatibility
-fallback. The submissions announcement gives the weekly theme a prominent
+fallback. Music League uses local Pillow rendering for transparent voting graphics,
+theme and winner artwork, leaderboards, confirmations, and empty states. Text
+and image fallbacks remain native when Pillow cannot render. The submissions
+announcement gives the weekly theme a prominent
 headline, breaks the instructions into short sections, and shows a live
 submission deadline. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
