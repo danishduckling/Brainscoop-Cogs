@@ -72,6 +72,22 @@ and cover variants, are rejected as duplicates even when the performer differs.
 
 ## Cogs
 
+Restricted Access denial requires a reason. The bot posts it in a private thread
+under the restricted channel, inviting the requester and reviewing moderator;
+authorized moderators can open **Moderator actions** for a private menu to
+resolve and close, restore access and close, or kick and close. Kicking requires
+Kick Members permission, appropriate Discord role hierarchy, and confirmation.
+Closing a conversation locks and archives the thread.
+Only invited members and people with Manage Threads can view the thread, and
+they must also be able to view its parent channel. Both participants need
+View Channel, Read Message History and Send Messages in Threads there. The bot
+needs Create Private Threads, Send Messages in Threads and Manage Threads in
+addition to the permissions listed below. Restriction and ban schedules do not
+change when a request is denied or a conversation is closed. Review-thread
+conversations are Discord messages subject to the server's retention policy.
+If access is restored, the member may lose access to the thread along with the
+restricted channel.
+
 | Package | Status | Notes |
 | --- | --- | --- |
 | `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Manage Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
