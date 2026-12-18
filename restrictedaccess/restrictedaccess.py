@@ -727,14 +727,39 @@ class RestrictedAccess(commands.Cog, name="restricted"):
     def _request_thread_id(request):
         return request.get("review_thread_id") or request.get("denial_thread_id")
 
-    async def _prepare_review_thread(self, guild, guild_config, request_id, request, reviewer):
+    async def _get_restricted_channel(self, guild, guild_config):
         channel_id = await guild_config.restricted_channel_id()
-        channel = guild.get_channel(channel_id) if channel_id else None
-        if not isinstance(channel, discord.TextChannel):
+        if not channel_id:
             raise ValueError(
-                "the restricted channel isn't configured or cannot be found; "
+                "the restricted channel is not configured in this server; "
                 "set it with /restricted channel"
             )
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(channel_id)
+            except discord.NotFound:
+                raise ValueError(
+                    f"the configured restricted channel (ID {channel_id}) no longer exists"
+                )
+            except discord.Forbidden:
+                raise ValueError(
+                    f"I can't access the configured restricted channel (ID {channel_id}); "
+                    "check the bot's View Channel permission"
+                )
+            except discord.InvalidData:
+                raise ValueError(
+                    f"the configured channel (ID {channel_id}) is not a valid "
+                    "channel in this server"
+                )
+        if not isinstance(channel, discord.TextChannel):
+            raise ValueError(
+                f"the configured restricted channel (ID {channel_id}) is not a text channel"
+            )
+        return channel
+
+    async def _prepare_review_thread(self, guild, guild_config, request_id, request, reviewer):
+        channel = await self._get_restricted_channel(guild, guild_config)
 
         bot_permissions = channel.permissions_for(guild.me)
         if not (
@@ -1289,7 +1314,9 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 item = ctx.guild.get_role(value) if value else None
             else:
                 item = ctx.guild.get_channel(value) if value else None
-            return item.mention if item else "Not configured"
+            if item:
+                return item.mention
+            return f"ID {value} (not in cache)" if value else "Not configured"
 
         notice = (
             f"<t:{int(next_notice_at)}:F>"

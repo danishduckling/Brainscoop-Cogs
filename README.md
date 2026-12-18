@@ -93,6 +93,9 @@ conversations are Discord messages subject to the server's retention policy.
 If access is restored, the member may lose access to the thread along with the
 restricted channel. On cog reload, existing pending review cards are updated
 with the follow-up button when the bot can access their review channel.
+If a review cannot find the restricted channel, `[p]restricted` shows the
+configured channel ID even when it is absent from the bot's cache; review
+threads also try to fetch the configured channel from Discord.
 
 | Package | Status | Notes |
 | --- | --- | --- |

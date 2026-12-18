@@ -185,6 +185,73 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.member.remove_roles.assert_not_called()
         self.review_message.edit.assert_awaited_once()
 
+    async def test_configured_channel_is_fetched_when_absent_from_cache(self):
+        self.guild.get_channel.return_value = None
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        await self.cog._review_request(
+            self.interaction, self.request_id, approve=False, denial_reason="Not yet"
+        )
+        self.guild.fetch_channel.assert_awaited_once_with(self.channel.id)
+        self.assertEqual(self.request["status"], "denied")
+
+    async def test_followup_fetches_configured_channel_when_absent_from_cache(self):
+        self.guild.get_channel.return_value = None
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "A question", self.review_message
+        )
+        self.guild.fetch_channel.assert_awaited_once_with(self.channel.id)
+        self.assertEqual(self.request["status"], "pending")
+        self.assertEqual(self.request["followups"][0]["question"], "A question")
+
+    async def test_missing_channel_and_inaccessible_channel_report_distinct_problems(self):
+        self.guild_config.restricted_channel_id.return_value = None
+        await self.cog._review_request(
+            self.interaction, self.request_id, approve=False, denial_reason="Not yet"
+        )
+        self.assertIn("not configured", self.interaction.followup.send.await_args.args[0])
+
+        self.guild_config.restricted_channel_id.return_value = self.channel.id
+        self.guild.get_channel.return_value = None
+        response = MagicMock(status=403, reason="Forbidden")
+        self.guild.fetch_channel = AsyncMock(
+            side_effect=discord.Forbidden(response, "missing access")
+        )
+        await self.cog._review_request(
+            self.interaction, self.request_id, approve=False, denial_reason="Not yet"
+        )
+        self.assertIn("20", self.interaction.followup.send.await_args.args[0])
+        self.assertIn("View Channel", self.interaction.followup.send.await_args.args[0])
+        self.assertEqual(self.request["status"], "pending")
+
+    async def test_deleted_configured_channel_is_not_reported_as_unconfigured(self):
+        self.guild.get_channel.return_value = None
+        response = MagicMock(status=404, reason="Not Found")
+        self.guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(response, "deleted"))
+        await self.cog._review_request(
+            self.interaction, self.request_id, approve=False, denial_reason="Not yet"
+        )
+        message = self.interaction.followup.send.await_args.args[0]
+        self.assertIn("ID 20", message)
+        self.assertIn("no longer exists", message)
+        self.assertEqual(self.request["status"], "pending")
+
+    async def test_status_distinguishes_uncached_channel_from_missing_configuration(self):
+        self.guild.get_channel.return_value = None
+        self.guild_config.restricted_role_id = AsyncMock(return_value=None)
+        self.guild_config.review_channel_id = AsyncMock(return_value=None)
+        self.guild_config.staff_role_id = AsyncMock(return_value=None)
+        self.guild_config.next_notice_at = AsyncMock(return_value=None)
+        self.guild_config.ban_at = AsyncMock(return_value=None)
+        ctx = MagicMock()
+        ctx.guild = self.guild
+        ctx.interaction = None
+        ctx.send = AsyncMock()
+        await self.cog.restricted(ctx)
+        message = ctx.send.await_args.args[0]
+        self.assertIn("Channel: ID 20 (not in cache)", message)
+        self.assertIn("Restricted role: Not configured", message)
+
     async def test_failed_delivery_stays_pending_and_reuses_thread_on_retry(self):
         response = MagicMock(status=403, reason="Forbidden")
         self.thread.send.side_effect = discord.Forbidden(response, "missing permission")
