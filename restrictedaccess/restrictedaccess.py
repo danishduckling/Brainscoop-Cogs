@@ -100,11 +100,42 @@ class ReviewActionButton(discord.ui.Button):
         )
 
 
+class FollowupButton(discord.ui.Button):
+    def __init__(self, cog, request_id, disabled=False):
+        super().__init__(
+            label="Ask a follow-up",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"restrictedaccess:followup:{request_id}",
+            disabled=disabled,
+        )
+        self.cog = cog
+        self.request_id = request_id
+
+    async def callback(self, interaction):
+        guild = interaction.guild
+        if guild is None or not await self.cog._can_moderate(guild, interaction.user):
+            await interaction.response.send_message(
+                "Only authorized moderators can ask a follow-up.", ephemeral=True
+            )
+            return
+        requests = await self.cog.config.guild(guild).requests()
+        request = requests.get(self.request_id)
+        if request is None or request.get("status") != "pending":
+            await interaction.response.send_message(
+                "This request is no longer awaiting review.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            FollowupModal(self.cog, self.request_id, interaction.message)
+        )
+
+
 class ReviewView(discord.ui.View):
     def __init__(self, cog, request_id, disabled=False):
         super().__init__(timeout=None)
         self.add_item(ReviewActionButton(cog, request_id, True, disabled))
         self.add_item(ReviewActionButton(cog, request_id, False, disabled))
+        self.add_item(FollowupButton(cog, request_id, disabled))
 
 
 class ResolveThreadButton(discord.ui.Button):
@@ -122,20 +153,22 @@ class ResolveThreadButton(discord.ui.Button):
 
 
 class ThreadActionsView(discord.ui.View):
-    def __init__(self, cog, moderator_id):
+    def __init__(self, cog, moderator_id, *, allow_restore=True, allow_kick=True):
         super().__init__(timeout=180)
         self.moderator_id = moderator_id
         self.add_item(
             ResolveThreadButton(cog, "resolve", "Resolve and close", discord.ButtonStyle.secondary)
         )
-        self.add_item(
-            ResolveThreadButton(
-                cog, "restore", "Restore access and close", discord.ButtonStyle.success
+        if allow_restore:
+            self.add_item(
+                ResolveThreadButton(
+                    cog, "restore", "Restore access and close", discord.ButtonStyle.success
+                )
             )
-        )
-        self.add_item(
-            ResolveThreadButton(cog, "kick", "Kick and close", discord.ButtonStyle.danger)
-        )
+        if allow_kick:
+            self.add_item(
+                ResolveThreadButton(cog, "kick", "Kick and close", discord.ButtonStyle.danger)
+            )
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.moderator_id:
@@ -162,9 +195,26 @@ class ModeratorActionsButton(discord.ui.Button):
                 "Only authorized moderators can open these controls.", ephemeral=True
             )
             return
+        requests = await self.cog.config.guild(guild).requests()
+        request = next(
+            (value for value in requests.values()
+             if self.cog._request_thread_id(value) == interaction.channel_id),
+            None,
+        )
+        if request is None or request.get("status") not in ("pending", "denied", "approved"):
+            await interaction.response.send_message(
+                "This conversation is no longer associated with an active review.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.send_message(
             "Choose how to handle this conversation:",
-            view=ThreadActionsView(self.cog, interaction.user.id),
+            view=ThreadActionsView(
+                self.cog,
+                interaction.user.id,
+                allow_restore=request.get("status") != "approved",
+                allow_kick=request.get("status") == "denied",
+            ),
             ephemeral=True,
         )
 
@@ -261,6 +311,31 @@ class DenialReasonModal(discord.ui.Modal):
         )
 
 
+class FollowupModal(discord.ui.Modal):
+    def __init__(self, cog, request_id, review_message):
+        super().__init__(title="Ask a follow-up", timeout=300)
+        self.cog = cog
+        self.request_id = request_id
+        self.review_message = review_message
+        self.question = discord.ui.TextInput(
+            label="Question for the member",
+            placeholder="Write a brief question for the member.",
+            style=discord.TextStyle.paragraph,
+            required=True,
+            max_length=500,
+        )
+        self.add_item(self.question)
+
+    async def on_submit(self, interaction):
+        question = self.question.value.strip()
+        if not question:
+            await interaction.response.send_message("Please enter a question.", ephemeral=True)
+            return
+        await self.cog._submit_followup(
+            interaction, self.request_id, question, self.review_message
+        )
+
+
 class RestrictedAccess(commands.Cog, name="restricted"):
     """Manage restricted member access and review requests."""
 
@@ -298,9 +373,42 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                         message_id=message_id,
                     )
         self.restriction_schedule.start()
+        self._refresh_task = asyncio.create_task(self._refresh_pending_review_cards())
 
     async def cog_unload(self):
         self.restriction_schedule.cancel()
+        self._refresh_task.cancel()
+
+    async def _refresh_pending_review_cards(self):
+        await self.bot.wait_until_ready()
+        for guild_id, data in (await self.config.all_guilds()).items():
+            guild = self.bot.get_guild(int(guild_id))
+            if guild is None:
+                continue
+            for request_id, request in data.get("requests", {}).items():
+                if request.get("status") != "pending" or not request.get("review_message_id"):
+                    continue
+                channel_id = request.get("review_channel_id") or data.get("review_channel_id")
+                channel = guild.get_channel(channel_id) if channel_id else None
+                if not isinstance(channel, discord.TextChannel):
+                    LOGGER.warning("Cannot refresh review card %s: channel missing", request_id)
+                    continue
+                try:
+                    message = await channel.fetch_message(request["review_message_id"])
+                    if any(
+                        getattr(component, "custom_id", None)
+                        == f"restrictedaccess:followup:{request_id}"
+                        for row in message.components
+                        for component in row.children
+                    ):
+                        continue
+                    lock = self._review_locks.setdefault((guild.id, request_id), asyncio.Lock())
+                    async with lock:
+                        requests = await self.config.guild(guild).requests()
+                        if requests.get(request_id, {}).get("status") == "pending":
+                            await message.edit(view=ReviewView(self, request_id))
+                except (discord.Forbidden, discord.HTTPException):
+                    LOGGER.exception("Could not refresh review card %s", request_id)
 
     async def _can_moderate(self, guild, user):
         if await self.bot.is_owner(user):
@@ -544,8 +652,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 )
                 await interaction.followup.send(
                     f"Couldn't deliver the denial: {error}. The request remains "
-                    "pending; check the restricted channel and thread permissions "
-                    "and try again.",
+                    "pending; correct the issue and try again.",
                     ephemeral=True,
                 )
                 return
@@ -564,6 +671,13 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             if not approve:
                 stored_requests[request_id]["denial_reason"] = denial_reason
 
+        thread_close_failed = False
+        if approve and self._request_thread_id(request) and not request.get("thread_closed_at"):
+            try:
+                await self._close_followup_after_approval(guild, guild_config, request_id, request)
+            except (discord.Forbidden, discord.HTTPException, ValueError):
+                thread_close_failed = True
+                LOGGER.exception("Could not close approved review thread for %s", request_id)
         try:
             await review_message.edit(
                 embed=_review_embed(request, outcome),
@@ -578,20 +692,49 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             )
             await interaction.followup.send(
                 "Your decision was recorded, but I couldn't update the review "
-                "message. Please check my channel permissions.",
+                "message. Please check my channel permissions."
+                + (" The follow-up thread also remains open." if thread_close_failed else ""),
                 ephemeral=True,
             )
             return
         await interaction.followup.send(
-            "Access restored." if approve else f"Request denied. Conversation: {thread.mention}",
+            (
+                "Access restored."
+                + (" I couldn't close the follow-up thread; please close it manually."
+                   if thread_close_failed else "")
+                if approve
+                else f"Request denied. Conversation: {thread.mention}"
+            ),
             ephemeral=True,
         )
 
-    async def _post_denial(self, guild, guild_config, request_id, request, reviewer, reason):
+    async def _close_followup_after_approval(self, guild, guild_config, request_id, request):
+        thread_id = self._request_thread_id(request)
+        thread = guild.get_thread(thread_id) or await guild.fetch_channel(thread_id)
+        if not isinstance(thread, discord.Thread):
+            raise ValueError("the review thread is unavailable")
+        if thread.archived:
+            await thread.edit(archived=False)
+        await thread.send(
+            "Your access request was approved. This conversation is now closed.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await thread.edit(archived=True, locked=True, reason="Access review approved")
+        async with guild_config.requests() as requests:
+            requests[request_id]["thread_closed_at"] = datetime.now(timezone.utc).timestamp()
+
+    @staticmethod
+    def _request_thread_id(request):
+        return request.get("review_thread_id") or request.get("denial_thread_id")
+
+    async def _prepare_review_thread(self, guild, guild_config, request_id, request, reviewer):
         channel_id = await guild_config.restricted_channel_id()
         channel = guild.get_channel(channel_id) if channel_id else None
         if not isinstance(channel, discord.TextChannel):
-            raise ValueError("the restricted channel is missing")
+            raise ValueError(
+                "the restricted channel isn't configured or cannot be found; "
+                "set it with /restricted channel"
+            )
 
         bot_permissions = channel.permissions_for(guild.me)
         if not (
@@ -608,7 +751,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             member = await guild.fetch_member(request["user_id"])
         except discord.NotFound:
             raise ValueError("the requester is no longer in the server")
-        for person in (member, reviewer):
+        for person, label in ((member, "requester"), (reviewer, "reviewing moderator")):
             permissions = channel.permissions_for(person)
             if not (
                 permissions.view_channel
@@ -616,16 +759,26 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 and permissions.send_messages_in_threads
             ):
                 raise ValueError(
-                    "the requester and reviewing moderator need View Channel, "
+                    f"the {label} needs View Channel, "
                     "Read Message History and Send Messages in Threads in the "
                     "restricted channel"
                 )
 
-        thread_id = request.get("denial_thread_id")
+        thread_id = self._request_thread_id(request)
         if thread_id:
             thread = guild.get_thread(thread_id)
             if thread is None:
-                thread = await guild.fetch_channel(thread_id)
+                try:
+                    thread = await guild.fetch_channel(thread_id)
+                except discord.NotFound:
+                    thread_id = None
+                    async with guild_config.requests() as requests:
+                        requests[request_id].pop("review_thread_id", None)
+                        requests[request_id].pop("denial_thread_id", None)
+                        requests[request_id].pop("thread_closed_at", None)
+            if thread_id is None:
+                thread = None
+        if thread_id:
             if (
                 not isinstance(thread, discord.Thread)
                 or thread.parent_id != channel.id
@@ -637,15 +790,24 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 name=f"Access review {request_id[:8]}",
                 type=discord.ChannelType.private_thread,
                 invitable=False,
-                reason="Restricted access request denied",
+                reason="Restricted access review",
             )
             async with guild_config.requests() as requests:
-                requests[request_id]["denial_thread_id"] = thread.id
+                requests[request_id]["review_thread_id"] = thread.id
 
-        if thread.archived:
-            await thread.edit(archived=False)
+        if thread.archived or thread.locked:
+            await thread.edit(archived=False, locked=False)
+        if request.get("thread_closed_at"):
+            async with guild_config.requests() as requests:
+                requests[request_id].pop("thread_closed_at", None)
         await thread.add_user(member)
         await thread.add_user(reviewer)
+        return thread, member
+
+    async def _post_denial(self, guild, guild_config, request_id, request, reviewer, reason):
+        thread, member = await self._prepare_review_thread(
+            guild, guild_config, request_id, request, reviewer
+        )
         message = await thread.send(
             f"{member.mention}\n"
             "## Your access request\n"
@@ -663,6 +825,70 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             requests[request_id]["denial_message_id"] = message.id
         return thread
 
+    async def _submit_followup(self, interaction, request_id, question, review_message):
+        guild = interaction.guild
+        if guild is None or not await self._can_moderate(guild, interaction.user):
+            await interaction.response.send_message(
+                "Only authorized moderators can ask a follow-up.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        lock = self._review_locks.setdefault((guild.id, request_id), asyncio.Lock())
+        async with lock:
+            guild_config = self.config.guild(guild)
+            request = (await guild_config.requests()).get(request_id)
+            if request is None or request.get("status") != "pending":
+                await interaction.followup.send(
+                    "This request is no longer awaiting review.", ephemeral=True
+                )
+                return
+            try:
+                thread, member = await self._prepare_review_thread(
+                    guild, guild_config, request_id, request, interaction.user
+                )
+                message = await thread.send(
+                    f"{member.mention}\n"
+                    "## A question from the moderation team\n"
+                    f"{discord.utils.escape_mentions(question)}\n\n"
+                    "Your access request is still under review. You can reply here. "
+                    "Any posted restricted-role ban notice still applies.",
+                    view=ResolveThreadView(self),
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, users=[member], replied_user=False
+                    ),
+                )
+            except (discord.Forbidden, discord.HTTPException, ValueError) as error:
+                LOGGER.warning(
+                    "Could not deliver follow-up for request %s", request_id, exc_info=True
+                )
+                await interaction.followup.send(
+                    f"Couldn't deliver the follow-up: {error}. The request remains pending.",
+                    ephemeral=True,
+                )
+                return
+            async with guild_config.requests() as requests:
+                requests[request_id].setdefault("followups", []).append(
+                    {
+                        "message_id": message.id,
+                        "moderator_id": interaction.user.id,
+                        "question": question,
+                    }
+                )
+            try:
+                await review_message.edit(
+                    embed=_review_embed(request, f"Follow-up requested | {thread.mention}"),
+                    view=ReviewView(self, request_id),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.exception("Could not update review card for request %s", request_id)
+                await interaction.followup.send(
+                    f"Follow-up sent in {thread.mention}, but I couldn't update the review card.",
+                    ephemeral=True,
+                )
+                return
+            await interaction.followup.send(f"Follow-up sent in {thread.mention}.", ephemeral=True)
+
     async def _resolve_thread(self, interaction, *, action="resolve"):
         guild = interaction.guild
         thread = interaction.channel
@@ -679,16 +905,33 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         guild_config = self.config.guild(guild)
         requests = await guild_config.requests()
         request_id = next(
-            (key for key, value in requests.items() if value.get("denial_thread_id") == thread.id),
+            (
+                key for key, value in requests.items()
+                if self._request_thread_id(value) == thread.id
+            ),
             None,
         )
-        if request_id is None or requests[request_id].get("status") != "denied":
+        if request_id is None or requests[request_id].get("status") not in (
+            "pending", "denied", "approved"
+        ):
             await interaction.response.send_message(
-                "This conversation is not associated with a denied access request.",
+                "This conversation is not associated with an active access review.",
                 ephemeral=True,
             )
             return
 
+        if requests[request_id]["status"] == "approved" and action != "resolve":
+            await interaction.response.send_message(
+                "This request was already approved; only thread closure remains.",
+                ephemeral=True,
+            )
+            return
+        if action in ("kick", "kick_confirmed") and requests[request_id]["status"] != "denied":
+            await interaction.response.send_message(
+                "A pending request must be denied before a kick can be considered.",
+                ephemeral=True,
+            )
+            return
         if (
             action in ("kick", "kick_confirmed")
             and not interaction.user.guild_permissions.kick_members
@@ -717,9 +960,10 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         guild_config = self.config.guild(guild)
         requests = await guild_config.requests()
         request = requests.get(request_id)
-        if request is None or request.get("denial_thread_id") != thread.id:
+        if request is None or self._request_thread_id(request) != thread.id:
             await interaction.followup.send("This request is no longer available.", ephemeral=True)
             return
+        request = dict(request)
         if request.get("thread_closed_at") or thread.locked:
             await interaction.followup.send(
                 "This conversation is already closed and cannot be changed here.",
@@ -727,7 +971,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             )
             return
         if action != "resolve":
-            if request.get("status") != "denied" or request.get("thread_action"):
+            if request.get("status") not in ("pending", "denied") or request.get("thread_action"):
                 await interaction.followup.send(
                     "This request already has a final thread decision.", ephemeral=True
                 )
@@ -781,6 +1025,10 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 stored[request_id]["thread_action"] = action
                 stored[request_id]["thread_action_by"] = interaction.user.id
                 stored[request_id]["thread_action_at"] = datetime.now(timezone.utc).timestamp()
+                if request.get("status") == "pending" and action == "restore":
+                    stored[request_id]["status"] = "approved"
+                    stored[request_id]["reviewed_by"] = interaction.user.id
+                    stored[request_id]["reviewed_at"] = datetime.now(timezone.utc).timestamp()
 
         review_updated = True
         if action != "resolve":
@@ -840,11 +1088,12 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             LOGGER.warning("Review message unavailable for request %s", request_id)
             return False
         outcome = "Access restored" if action == "restore" else "Member kicked"
+        context = "after follow-up" if request.get("status") == "pending" else "after denial"
         try:
             message = await channel.fetch_message(message_id)
             await message.edit(
                 embed=_review_embed(
-                    request, f"{outcome} after denial | {thread.mention}"
+                    request, f"{outcome} {context} | {thread.mention}"
                 ),
                 view=ReviewView(self, request_id, disabled=True),
                 allowed_mentions=discord.AllowedMentions.none(),
@@ -855,7 +1104,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         return True
 
     async def _redact_denial_message(self, guild, request, *, close):
-        thread_id = request.get("denial_thread_id")
+        thread_id = self._request_thread_id(request)
         message_id = request.get("denial_message_id")
         if not thread_id or not message_id:
             return
@@ -880,6 +1129,40 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 await thread.edit(archived=True)
         except discord.NotFound:
             return
+
+    async def _redact_followups(self, guild, request, *, moderator_id=None, close=False):
+        thread_id = self._request_thread_id(request)
+        followups = [
+            item for item in request.get("followups", [])
+            if moderator_id is None or item.get("moderator_id") == moderator_id
+        ]
+        if not thread_id or not followups:
+            return
+        if guild is None:
+            raise ValueError("the server is unavailable")
+        try:
+            thread = guild.get_thread(thread_id) or await guild.fetch_channel(thread_id)
+        except discord.NotFound:
+            return
+        if not isinstance(thread, discord.Thread):
+            raise ValueError("the review thread is unavailable")
+        was_archived = thread.archived
+        if was_archived:
+            await thread.edit(archived=False)
+        for item in followups:
+            try:
+                message = await thread.fetch_message(item["message_id"])
+                await message.edit(
+                    content="This follow-up was removed under a data deletion request.",
+                    view=None if close else ResolveThreadView(self),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.NotFound:
+                continue
+        if close:
+            await thread.edit(archived=True, locked=True, reason="Access request data deleted")
+        elif was_archived:
+            await thread.edit(archived=True)
 
     async def _initialize_schedule(self, guild_config):
         channel_id = await guild_config.restricted_channel_id()
@@ -1296,6 +1579,9 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                     request.get("reviewed_by"),
                     request.get("thread_action_by"),
                 )
+                or any(
+                    item.get("moderator_id") == user_id for item in request.get("followups", [])
+                )
             )
         if not data:
             return {}
@@ -1320,6 +1606,19 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 if request.get("reviewed_by") == user_id
                 and request_id not in requester_ids
             ]
+            for request_id, request in requests.items():
+                if request_id in requester_ids:
+                    continue
+                if any(
+                    item.get("moderator_id") == user_id for item in request.get("followups", [])
+                ):
+                    guild = self.bot.get_guild(int(guild_id))
+                    await self._redact_followups(guild, request, moderator_id=user_id)
+                    async with guild_config.requests() as stored_requests:
+                        stored_requests[request_id]["followups"] = [
+                            item for item in stored_requests[request_id].get("followups", [])
+                            if item.get("moderator_id") != user_id
+                        ]
             async with guild_config.requests() as stored_requests:
                 for request in stored_requests.values():
                     if request.get("thread_action_by") == user_id:
@@ -1328,6 +1627,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 request = requests[request_id]
                 message_id = request.get("review_message_id")
                 guild = self.bot.get_guild(int(guild_id))
+                await self._redact_followups(guild, request, close=True)
                 await self._redact_denial_message(guild, request, close=True)
                 channel_id = (
                     request.get("review_channel_id") or await guild_config.review_channel_id()

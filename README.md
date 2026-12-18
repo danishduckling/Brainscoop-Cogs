@@ -72,21 +72,27 @@ and cover variants, are rejected as duplicates even when the performer differs.
 
 ## Cogs
 
-Restricted Access denial requires a reason. The bot posts it in a private thread
-under the restricted channel, inviting the requester and reviewing moderator;
+Restricted Access review cards have an **Ask a follow-up** button. Moderators
+can send a question in a private thread without deciding the request; it stays
+pending until approved or denied. Denial requires a reason, which is posted in
+the same thread if one exists, or in a new private thread otherwise. Threads
+are under the restricted channel and invite the requester and reviewing moderator;
 authorized moderators can open **Moderator actions** for a private menu to
-resolve and close, restore access and close, or kick and close. Kicking requires
+resolve and close or restore access and close. After denial, they can also kick
+and close. Kicking requires
 Kick Members permission, appropriate Discord role hierarchy, and confirmation.
 Closing a conversation locks and archives the thread.
 Only invited members and people with Manage Threads can view the thread, and
 they must also be able to view its parent channel. Both participants need
 View Channel, Read Message History and Send Messages in Threads there. The bot
-needs Create Private Threads, Send Messages in Threads and Manage Threads in
-addition to the permissions listed below. Restriction and ban schedules do not
+needs View Channel, Read Message History, Create Private Threads,
+Send Messages in Threads and Manage Threads there, in addition to the
+permissions listed below. Restriction and ban schedules do not
 change when a request is denied or a conversation is closed. Review-thread
 conversations are Discord messages subject to the server's retention policy.
 If access is restored, the member may lose access to the thread along with the
-restricted channel.
+restricted channel. On cog reload, existing pending review cards are updated
+with the follow-up button when the bot can access their review channel.
 
 | Package | Status | Notes |
 | --- | --- | --- |

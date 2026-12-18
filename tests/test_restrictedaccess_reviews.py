@@ -143,6 +143,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.interaction = MagicMock()
         self.interaction.guild = self.guild
         self.interaction.channel = self.thread
+        self.interaction.channel_id = self.thread.id
         self.interaction.user = self.moderator
         self.interaction.message = self.review_message
         self.interaction.response.send_message = AsyncMock()
@@ -191,7 +192,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.interaction, self.request_id, approve=False, denial_reason="Not yet"
         )
         self.assertEqual(self.request["status"], "pending")
-        self.assertEqual(self.request["denial_thread_id"], self.thread.id)
+        self.assertEqual(self.request["review_thread_id"], self.thread.id)
         self.thread.send.side_effect = None
         await self.cog._review_request(
             self.interaction, self.request_id, approve=False, denial_reason="Not yet"
@@ -213,6 +214,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_moderator_actions_are_only_offered_privately_to_staff(self):
+        self.request.update(status="denied", denial_thread_id=self.thread.id)
         button = self.module.ModeratorActionsButton(self.cog)
         self.cog._can_moderate.return_value = False
         await button.callback(self.interaction)
@@ -224,6 +226,161 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         kwargs = self.interaction.response.send_message.await_args.kwargs
         self.assertTrue(kwargs["ephemeral"])
         self.assertIsInstance(kwargs["view"], self.module.ThreadActionsView)
+
+    async def test_followup_button_opens_form_without_changing_request(self):
+        button = self.module.FollowupButton(self.cog, self.request_id)
+        await button.callback(self.interaction)
+        self.assertIsInstance(
+            self.interaction.response.send_modal.await_args.args[0], self.module.FollowupModal
+        )
+        self.assertEqual(self.request["status"], "pending")
+        self.channel.create_thread.assert_not_awaited()
+
+    async def test_followup_opens_private_thread_without_denying(self):
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "A question for @everyone", self.review_message
+        )
+        self.assertEqual(self.request["status"], "pending")
+        self.assertEqual(self.request["review_thread_id"], self.thread.id)
+        self.assertEqual(self.request["followups"][0]["question"], "A question for @everyone")
+        self.assertNotIn("@everyone", self.thread.send.await_args.args[0])
+        self.member.remove_roles.assert_not_called()
+        view = self.review_message.edit.await_args.kwargs["view"]
+        self.assertFalse(any(child.disabled for child in view.children))
+
+    async def test_denial_after_followup_reuses_thread(self):
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "Can you tell us more?", self.review_message
+        )
+        await self.cog._review_request(
+            self.interaction, self.request_id, approve=False, denial_reason="Not yet"
+        )
+        self.channel.create_thread.assert_awaited_once()
+        self.assertEqual(self.thread.send.await_count, 2)
+        self.assertEqual(self.request["status"], "denied")
+
+    async def test_followup_failure_keeps_pending_and_reuses_thread(self):
+        response = MagicMock(status=403, reason="Forbidden")
+        self.thread.send.side_effect = discord.Forbidden(response, "missing permission")
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "Can you tell us more?", self.review_message
+        )
+        self.assertEqual(self.request["status"], "pending")
+        self.thread.send.side_effect = None
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "Can you tell us more?", self.review_message
+        )
+        self.channel.create_thread.assert_awaited_once()
+        self.assertEqual(len(self.request["followups"]), 1)
+
+    async def test_pending_thread_can_restore_but_cannot_kick(self):
+        self.request["review_thread_id"] = self.thread.id
+        button = self.module.ModeratorActionsButton(self.cog)
+        await button.callback(self.interaction)
+        menu = self.interaction.response.send_message.await_args.kwargs["view"]
+        self.assertNotIn("Kick and close", [child.label for child in menu.children])
+        await self.cog._resolve_thread(self.interaction, action="kick_confirmed")
+        self.assertIn("must be denied", self.interaction.response.send_message.await_args.args[0])
+
+        role = MagicMock()
+        self.member.roles = [role]
+        self.member.remove_roles = AsyncMock()
+        self.guild_config.restricted_role_id = AsyncMock(return_value=22)
+        self.guild.get_role.return_value = role
+        await self.cog._resolve_thread(self.interaction, action="restore")
+        self.member.remove_roles.assert_awaited_once()
+        self.assertEqual(self.request["status"], "approved")
+
+    async def test_failed_pending_approval_close_can_be_retried_without_repeating_action(self):
+        self.request["review_thread_id"] = self.thread.id
+        role = MagicMock()
+        self.member.roles = [role]
+        self.member.remove_roles = AsyncMock()
+        self.guild_config.restricted_role_id = AsyncMock(return_value=22)
+        self.guild.get_role.return_value = role
+        response = MagicMock(status=403, reason="Forbidden")
+        self.thread.edit.side_effect = discord.Forbidden(response, "missing permission")
+        await self.cog._resolve_thread(self.interaction, action="restore")
+        self.assertEqual(self.request["status"], "approved")
+
+        self.thread.edit.side_effect = None
+        await self.cog._resolve_thread(self.interaction, action="resolve")
+        self.member.remove_roles.assert_awaited_once()
+        self.assertIn("thread_closed_at", self.request)
+
+    async def test_pending_thread_resolve_keeps_request_pending(self):
+        self.request["review_thread_id"] = self.thread.id
+        await self.cog._resolve_thread(self.interaction)
+        self.assertEqual(self.request["status"], "pending")
+        self.assertIn("thread_closed_at", self.request)
+
+    async def test_followup_reopens_previously_resolved_thread(self):
+        self.request.update(review_thread_id=self.thread.id, thread_closed_at=123)
+        self.thread.archived = True
+        self.thread.locked = True
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "A new question", self.review_message
+        )
+        self.channel.create_thread.assert_not_awaited()
+        self.thread.edit.assert_awaited_once_with(archived=False, locked=False)
+        self.assertNotIn("thread_closed_at", self.request)
+
+    async def test_followup_replaces_a_deleted_thread(self):
+        self.request.update(review_thread_id=29, thread_closed_at=123)
+        self.guild.get_thread.return_value = None
+        response = MagicMock(status=404, reason="Not Found")
+        self.guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(response, "deleted"))
+        await self.cog._submit_followup(
+            self.interaction, self.request_id, "A new question", self.review_message
+        )
+        self.channel.create_thread.assert_awaited_once()
+        self.assertEqual(self.request["review_thread_id"], self.thread.id)
+        self.assertNotIn("thread_closed_at", self.request)
+
+    async def test_card_approval_closes_existing_followup_thread(self):
+        self.request["review_thread_id"] = self.thread.id
+        role = MagicMock()
+        self.member.roles = [role]
+        self.member.remove_roles = AsyncMock()
+        self.guild_config.restricted_role_id = AsyncMock(return_value=22)
+        self.guild.get_role.return_value = role
+        await self.cog._review_request(self.interaction, self.request_id, approve=True)
+        self.assertEqual(self.request["status"], "approved")
+        self.thread.edit.assert_awaited_once_with(
+            archived=True, locked=True, reason="Access review approved"
+        )
+
+    async def test_followup_redaction_removes_only_selected_moderator_messages(self):
+        self.request.update(
+            review_thread_id=self.thread.id,
+            followups=[
+                {"message_id": 41, "moderator_id": 12, "question": "first"},
+                {"message_id": 42, "moderator_id": 13, "question": "second"},
+            ],
+        )
+        message = MagicMock()
+        message.edit = AsyncMock()
+        self.thread.fetch_message = AsyncMock(return_value=message)
+        await self.cog._redact_followups(self.guild, self.request, moderator_id=12)
+        self.thread.fetch_message.assert_awaited_once_with(41)
+        self.assertIn("removed", message.edit.await_args.kwargs["content"])
+
+    async def test_existing_pending_cards_receive_new_button(self):
+        self.request["review_message_id"] = 50
+        self.request["review_channel_id"] = self.channel.id
+        self.review_message.components = []
+        self.channel.fetch_message = AsyncMock(return_value=self.review_message)
+        self.cog.bot = MagicMock()
+        self.cog.bot.wait_until_ready = AsyncMock()
+        self.cog.bot.get_guild.return_value = self.guild
+        self.cog.config.all_guilds = AsyncMock(return_value={
+            self.guild.id: {"requests": self.requests}
+        })
+
+        await self.cog._refresh_pending_review_cards()
+
+        view = self.review_message.edit.await_args.kwargs["view"]
+        self.assertIn("Ask a follow-up", [child.label for child in view.children])
 
     async def test_restoring_access_removes_role_and_closes_thread(self):
         self.request.update(status="denied", denial_thread_id=self.thread.id)
