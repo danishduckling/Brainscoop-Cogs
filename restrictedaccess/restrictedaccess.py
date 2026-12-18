@@ -60,6 +60,10 @@ def _review_embed(request, status=None):
     )
 
 
+def _quote_moderator_message(message):
+    return "\n".join(f"> {line}" for line in discord.utils.escape_mentions(message).splitlines())
+
+
 class RequestButton(discord.ui.Button):
     def __init__(self, cog):
         super().__init__(
@@ -849,7 +853,8 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             "## Your access request\n"
             "Your request wasn't approved at this time. Your restricted role "
             "has not been removed.\n\n"
-            f"**Reason from the moderation team:**\n{discord.utils.escape_mentions(reason)}\n\n"
+            f"**Message from the moderation team:**\n{_quote_moderator_message(reason)}\n\n"
+            "**What happens next?**\n"
             "You can reply here if you have questions. Any posted restricted-role "
             "ban notice still applies.",
             view=ResolveThreadView(self),
@@ -885,7 +890,8 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 message = await thread.send(
                     f"{member.mention}\n"
                     "## A question from the moderation team\n"
-                    f"{discord.utils.escape_mentions(question)}\n\n"
+                    f"{_quote_moderator_message(question)}\n\n"
+                    "**What happens next?**\n"
                     "Your access request is still under review. You can reply here. "
                     "Any posted restricted-role ban notice still applies.",
                     view=ResolveThreadView(self),

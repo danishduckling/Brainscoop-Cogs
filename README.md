@@ -75,7 +75,8 @@ and cover variants, are rejected as duplicates even when the performer differs.
 Restricted Access review cards have an **Ask a follow-up** button. Moderators
 can send a question in a private thread without deciding the request; it stays
 pending until approved or denied. Denial requires a reason, which is posted in
-the same thread if one exists, or in a new private thread otherwise. Threads
+the same thread if one exists, or in a new private thread otherwise. Moderator
+messages are quoted separately from the bot's instructions. Threads
 are under the restricted channel and invite the requester and reviewing moderator;
 authorized moderators can open **Moderator actions** for a private menu to
 resolve and close or restore access and close. After denial, they can also kick
