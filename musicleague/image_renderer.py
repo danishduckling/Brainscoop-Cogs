@@ -170,17 +170,29 @@ class MusicLeagueRenderer:
                     fill=(150, 92, 245, 38),
                 )
 
-    def _draw_mascot(self, canvas, dest, size, tint=True):
-        mascot = self._load_asset("music-league-banner.png")
-        if mascot is None:
-            return
-        width, height = size
-        mascot.thumbnail((width, height), Image.Resampling.LANCZOS)
-        if tint:
-            glow = Image.new("RGBA", mascot.size, (150, 92, 245, 35))
-            glow.putalpha(mask := mascot.getchannel("A").point(lambda value: value // 3))
-            canvas.alpha_composite(glow, dest=(dest[0] - 10, dest[1] - 10))
-        canvas.alpha_composite(mascot, dest=dest)
+    def _background(self, name, size, fallback_top, fallback_bottom, horizontal=False):
+        image = self._load_asset(os.path.join("backgrounds", name))
+        if image is None:
+            return self._gradient(size, fallback_top, fallback_bottom, horizontal=horizontal)
+        if image.size != size:
+            scale = max(size[0] / image.width, size[1] / image.height)
+            resized = image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
+            left = (resized.width - size[0]) // 2
+            top = (resized.height - size[1]) // 2
+            image = resized.crop((left, top, left + size[0], top + size[1]))
+        return image
+
+    def _overlay(self, canvas, name, dest, width=None, opacity=1.0):
+        image = self._load_asset(os.path.join("decorative", name))
+        if image is None:
+            return False
+        if width:
+            height = max(1, round(image.height * width / image.width))
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
+        if opacity < 1.0:
+            image.putalpha(image.getchannel("A").point(lambda value: int(value * opacity)))
+        canvas.alpha_composite(image, dest=dest)
+        return True
 
     def _add_brand_motifs(self, draw, width, height):
         for index in range(14):
@@ -189,30 +201,26 @@ class MusicLeagueRenderer:
             draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(45, 190, 245, 50))
         self._draw_equalizer(draw, width, height)
 
-    def render_brand_header(self):
+    def render_brand_header(self, playlist=False):
         if not self.available():
             return None
-        canvas = self._gradient((1600, 520), (30, 20, 70, 255), (12, 12, 38, 255))
+        name = "playlist-background.png" if playlist else "music-header.png"
+        canvas = self._background(name, (1600, 520), (30, 20, 70, 255), (12, 12, 38, 255))
         draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.ellipse((120, -220, 760, 420), fill=(150, 92, 245, 58))
-        draw.ellipse((1100, -80, 1730, 550), fill=(45, 190, 245, 32))
-        self._add_brand_motifs(draw, 1600, 520)
-        self._draw_mascot(canvas, (80, 50), (620, 420))
-        title_font = self.font(88, bold=True)
+        draw.rounded_rectangle((320, 120, 1280, 400), 40, fill=(12, 10, 36, 120))
+        title_font = self.font(96, bold=True)
         subtitle_font = self.font(64, bold=True, condensed=True)
-        self._draw_text(draw, (760, 178), "BRAIN SCOOP", title_font, stroke_width=3)
-        self._draw_text(draw, (765, 300), "MUSIC LEAGUE", subtitle_font, fill=(150, 92, 245, 255), stroke_width=2)
+        subtitle = "LISTENING PARTY" if playlist else "MUSIC LEAGUE"
+        self._draw_text(draw, (800, 150), "BRAIN SCOOP", title_font, anchor="ma", stroke_width=3)
+        self._draw_text(draw, (800, 285), subtitle, subtitle_font, anchor="ma", fill=(45, 190, 245, 255), stroke_width=2)
         return self._png_bytes(canvas)
 
     def render_theme_artwork(self, theme, week_start=None):
         if not self.available():
             return None
-        canvas = self._gradient((1600, 700), (20, 18, 52, 255), (69, 38, 125, 255), horizontal=True)
+        canvas = self._background("theme-background.png", (1600, 700), (20, 18, 52, 255), (69, 38, 125, 255), horizontal=True)
         draw = ImageDraw.Draw(canvas, "RGBA")
-        for index in range(9):
-            y = 130 + index * 58
-            draw.arc((900, y - 80, 1580, y + 80), 190, 350, fill=(45, 190, 245, 70), width=5)
-        self._draw_mascot(canvas, (1120, 210), (400, 360))
+        draw.rounded_rectangle((60, 40, 1100, 600), 40, fill=(12, 10, 36, 130))
         self._draw_text(draw, (90, 70), "BRAIN SCOOP MUSIC LEAGUE", self.font(32, bold=True), fill=LAVENDER_GREY)
         self._draw_text(draw, (90, 150), "THIS WEEK'S THEME", self.font(48, bold=True), stroke_width=2)
         theme_text = str(theme or "Wildcard week")
@@ -371,10 +379,8 @@ class MusicLeagueRenderer:
     def render_winner(self, winner, artwork=None, week_start=None):
         if not self.available():
             return None
-        canvas = self._gradient((1600, 900), (23, 16, 62, 255), (76, 35, 150, 255), horizontal=True)
+        canvas = self._background("winner-background.png", (1600, 900), (23, 16, 62, 255), (76, 35, 150, 255), horizontal=True)
         draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.ellipse((300, 50, 1300, 1050), fill=(150, 92, 245, 52))
-        self._add_brand_motifs(draw, 1600, 900)
         self._draw_text(draw, (800, 62), "BRAIN SCOOP MUSIC LEAGUE", self.font(34, bold=True), anchor="ma", fill=LAVENDER_GREY)
         self._draw_text(draw, (800, 112), "THE CROWD HAS SPOKEN", self.font(52, bold=True), anchor="ma", stroke_width=3)
         art = self._cover(artwork, (520, 520)) if artwork is not None else self._placeholder_artwork((520, 520))
@@ -398,17 +404,13 @@ class MusicLeagueRenderer:
         self._draw_text(draw, (820, 620), f"{score} POINT{'S' if score != 1 else ''}", self.font(52, bold=True, condensed=True), fill=(235, 174, 76, 255), stroke_width=2)
         if week_start:
             self._draw_text(draw, (800, 820), f"ROUND · {week_start}", self.font(28, bold=True), anchor="ma", fill=LAVENDER_GREY)
-        medal = Image.new("RGBA", (150, 150), (0, 0, 0, 0))
-        medal_draw = ImageDraw.Draw(medal, "RGBA")
-        medal_draw.ellipse((15, 15, 135, 135), fill=(235, 174, 76, 255), outline=(255, 230, 150, 255), width=5)
-        medal_draw.polygon([(45, 125), (75, 90), (105, 125), (95, 145), (75, 132), (55, 145)], fill=(235, 174, 76, 255))
-        canvas.alpha_composite(medal, (1420, 180))
+        self._overlay(canvas, "trophy.png", (1360, 90), width=150)
         return self._png_bytes(canvas)
 
     def render_leaderboard(self, results, round_date=None, page=1, pages=1, start_rank=1):
         if not self.available():
             return None
-        canvas = self._gradient((1400, 1100), (22, 18, 48, 255), (58, 31, 112, 255))
+        canvas = self._background("winner-background.png", (1400, 1100), (22, 18, 48, 255), (58, 31, 112, 255))
         draw = ImageDraw.Draw(canvas, "RGBA")
         self._draw_text(draw, (700, 58), "MUSIC LEAGUE LEADERBOARD", self.font(58, bold=True), anchor="ma", stroke_width=3)
         round_label = f"ROUND RESULTS · {round_date}" if round_date else "ROUND RESULTS"
@@ -427,7 +429,10 @@ class MusicLeagueRenderer:
                 accent, medal = (150, 92, 245, 255), str(rank)
             row_height = 118 if rank <= 3 else 92
             draw.rounded_rectangle((90, y, 1310, y + row_height), radius=24, fill=(18, 16, 42, 190), outline=accent, width=3)
-            self._draw_text(draw, (130, y + row_height // 2), medal if rank <= 3 else f"{rank:02d}", self.font(34 if rank <= 3 else 28, bold=True, condensed=True), anchor="lm", fill=accent)
+            medal_file = {1: "medal-gold.png", 2: "medal-silver.png", 3: "medal-bronze.png"}.get(rank)
+            if not (medal_file and self._overlay(canvas, medal_file, (120, y + (row_height - 84) // 2), width=84)):
+                self._draw_text(draw, (130, y + row_height // 2), medal if rank <= 3 else f"{rank:02d}", self.font(34 if rank <= 3 else 28, bold=True, condensed=True), anchor="lm", fill=accent)
+            draw = ImageDraw.Draw(canvas, "RGBA")
             title_font, title_lines = self._fit_text(result.get("title") or "Unknown title", 760, row_height - 24, 34 if rank <= 3 else 28, 22)
             self._draw_text(draw, (280, y + 28), title_lines[0], title_font, stroke_width=1)
             artist = result.get("artist")

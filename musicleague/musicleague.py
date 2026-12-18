@@ -1169,7 +1169,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
         deadline = self._get_voting_deadline(week_start, timezone_name)
-        header_buffer = await self._render_graphic("render_brand_header")
+        header_buffer = await self._render_graphic("render_brand_header", playlist=True)
         header_file = (
             discord.File(header_buffer, filename="music-league-header.png")
             if header_buffer is not None
