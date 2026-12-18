@@ -1,20 +1,75 @@
 # Repository guide
 
+## Working efficiently and maintaining knowledge
+
+- Read this guide and the relevant part of `README.md` before exploring.
+  Treat documented architecture as established context unless evidence suggests
+  it is outdated; verify task-specific behavior in the relevant code.
+- Use the file map below to narrow exploration. Avoid broad repository scans
+  and repeatedly rediscovering documented facts; inspect only the files and
+  dependencies relevant to the task. Check documented commands before looking
+  for other build, test, or environment information.
+- Treat documentation maintenance as part of completing development work.
+  Update existing documentation when significant architecture or behavior
+  changes, or when you verify useful reasoning, pitfalls, or constraints.
+  Correct stale information; record durable knowledge, not temporary findings.
+  Distinguish verified facts from assumptions and unresolved questions.
+- Keep Copilot-specific guidance here and user-facing installation and command
+  information in `README.md`. Prefer updating an existing file to adding one.
+
 ## What this repository contains
 
 This repository contains independent Red Discord bot cogs for The Brain Scoop
 community. Each cog is a top-level package that can be installed separately
 through Red's Downloader; see the root `README.md` for install commands.
+The cogs are plugins for Red-DiscordBot, using its commands and configuration
+APIs and discord.py; they are not services that run independently of Red.
 
 - `musicleague/` is the weekly music game. Its Discord commands, views, and
-  scheduling live in `musicleague.py`; reusable pure logic is in `logic.py`.
+  scheduling live in `musicleague.py`; reusable URL, playlist, schedule, and
+  scoring logic is in `logic.py`. The banner is in `assets/`.
 - `restrictedaccess/` manages restricted roles, access requests, moderator
-  review, and its persisted notice/ban schedule.
-- `extendedmodlog/` is a locally maintained fork. Preserve its upstream
-  attribution and license when changing it.
-- `guildstats/` is a locally maintained fork. Preserve its upstream
-  attribution and license when changing it.
+  review, and its persisted notice/ban schedule in `restrictedaccess.py`;
+  calendar-month arithmetic is in `logic.py`.
+- `extendedmodlog/` is a locally maintained fork extending Red's modlog.
+  Commands and configuration are in `extendedmodlog.py`, event listeners in
+  `eventmixin.py`, and default settings in `settings.py`.
+- `guildstats/` is a locally maintained fork producing message, voice, and
+  activity statistics images. Start with `guildstats.py` and `view.py`; bundled
+  images/fonts are in `data/`, translations in `locales/`, and its command
+  guide in `README.rst`.
 - `tests/` contains the repository's `unittest` tests for pure cog logic.
+- Each cog's `info.json` declares its metadata and any extra dependencies;
+  root `info.json` describes the repository, not a cog. `pyproject.toml`
+  configures formatting and Pyright rather than defining a project build.
+
+Both forks retain their upstream attribution and licenses; see `README.md` for
+their sources. Preserve those credits and licenses when changing them.
+
+## Important behavior and compatibility
+
+- Music League rounds start Sunday in the configured time zone (UTC by
+  default): submissions run Sunday through Tuesday, voting Wednesday through
+  Saturday. Ballots allow at most seven points, one to three per song, and no
+  self-votes. Round state is stored per guild in Red's `Config`.
+- Music League registers dynamic submission and voting items at cog load when
+  supported and runs a 15-minute scheduler. Interactive playlists require
+  discord.py 2.6.0+ Components V2 and dynamic item APIs; unavailable support
+  is logged and playlists do not fall back to non-interactive embeds. Other
+  branded messages can fall back to embeds. See `README.md` for Song.link configuration and
+  conservative cross-platform link resolution rules.
+- Restricted Access persists notice and ban deadlines in guild configuration,
+  restores pending review views on load, and checks its schedule every ten
+  minutes. Calendar-month arithmetic clamps invalid month-end dates; failed
+  cleanup is retried rather than treated as complete. Its complete workflow
+  needs the permissions and privileged intent listed in `README.md`.
+- The Black target (`py38`) and CI's Python 3.8 syntax lint are not a
+  repository-wide runtime compatibility guarantee: for example, GuildStats
+  declares Python 3.10+ and Red 3.5.3+ in its metadata. Check the relevant
+  cog's `info.json` and Red/discord.py APIs before changing compatibility.
+- Music League lists `pytz` and `aiohttp`; GuildStats lists Pillow, Plotly,
+  pandas, `kaleido==0.1.0`, and fonttools. Red supplies the framework context;
+  check each cog's metadata rather than assuming a shared dependency set.
 
 ## Adding or changing a cog
 
@@ -45,9 +100,25 @@ through Red's Downloader; see the root `README.md` for install commands.
   target (`pyproject.toml`); isort uses the Black profile.
 - Prefer focused tests for pure logic and run the narrowest relevant tests first:
   `python -m unittest tests.test_musicleague_logic` or
-  `python -m unittest tests.test_restrictedaccess_logic`.
+  `python -m unittest tests.test_restrictedaccess_logic`. If the `tests` module
+  cannot be resolved, use discovery, for example
+  `python -m unittest discover -s tests -p test_musicleague_logic.py`.
 - Run all unit tests with `python -m unittest discover -s tests`.
+- The pure-logic tests do not require a running Discord bot; they do not
+  validate Discord interactions, permissions, scheduler execution, or live
+  integrations.
+  Exercise those changes in a suitable Red test server where possible.
+- CI's lint workflow runs
+  `python -m flake8 . --count --select=E9,F7,F82 --show-source` on Python 3.8;
+  CodeQL analyzes Python and GitHub Actions. These checks are not a substitute
+  for the unit tests or an integration check.
 - Check patches with `git diff --check`. Validate package and repository JSON
   metadata after editing it.
+- If Python or imports are unavailable, check the selected interpreter and
+  relevant cog dependencies before retrying; report any validation that could
+  not run. For live failures, check Red's cog logs, configured channels,
+  permissions, and required intent/API support before changing scheduling or
+  interaction logic. Music League logs under `red.brainscoop-cogs.musicleague`
+  and Restricted Access under `red.brainscoop-cogs.restrictedaccess`.
 - Do not add dependencies unless the feature needs them. Preserve existing
   behavior outside the requested change and update directly related docs.

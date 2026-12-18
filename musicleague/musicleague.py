@@ -199,7 +199,19 @@ def _submission_open_embed(
     return embed
 
 
-def _preview_embed(title, description, colour=EMBED_ACCENT):
+def _preview_embed(
+    title,
+    description,
+    *,
+    when,
+    visibility,
+    colour=EMBED_ACCENT,
+):
+    description = (
+        f"{description}\n\n"
+        f"**When you'll see it:** {when}\n"
+        f"**Visibility:** {visibility}"
+    )
     embed = _music_league_embed(title, description, colour)
     embed.set_footer(text="PREVIEW ONLY · Sample content; no songs or votes are saved.")
     return embed
@@ -808,7 +820,21 @@ class MusicLeague(commands.Cog, name="musicleague"):
     def _playlist_link_labels(self, song):
         return get_playlist_links(song)
 
-    def _submission_component_text(self, number, song):
+    @staticmethod
+    def _service_emoji(guild, name):
+        if guild is None:
+            return ""
+        emoji = next(
+            (
+                emoji
+                for emoji in guild.emojis
+                if emoji.name.casefold() == name.casefold()
+            ),
+            None,
+        )
+        return f"{emoji} " if emoji is not None else ""
+
+    def _submission_component_text(self, number, song, guild=None):
         raw_title = str(song.get("title") or "Unknown title")
         raw_title = raw_title.replace("\r", " ").replace("\n", " ")[:200]
         title = discord.utils.escape_markdown(raw_title)
@@ -823,10 +849,17 @@ class MusicLeague(commands.Cog, name="musicleague"):
             lines.append(f"*{discord.utils.escape_markdown(album)}*")
         links = self._playlist_link_labels(song)
         if links:
-            formatted_links = (
-                f"[{label}]({url.replace('(', '%28').replace(')', '%29')})"
-                for label, url in links
-            )
+            formatted_links = []
+            for label, url in links:
+                emoji_name = {
+                    "Listen on Spotify": "Spotify",
+                    "Listen on YouTube Music": "Youtube",
+                }.get(label)
+                emoji = self._service_emoji(guild, emoji_name) if emoji_name else ""
+                formatted_links.append(
+                    f"{emoji}[{label}]"
+                    f"({url.replace('(', '%28').replace(')', '%29')})"
+                )
             lines.append(" · ".join(formatted_links))
         return "\n".join(lines)
 
@@ -838,6 +871,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         deadline,
         notification_role=None,
         preview=False,
+        guild=None,
     ):
         if not self._components_v2_available():
             raise RuntimeError(
@@ -868,6 +902,15 @@ class MusicLeague(commands.Cog, name="musicleague"):
         ]
         if preview:
             header_lines.insert(0, "### 🧪 PREVIEW ONLY · Sample playlist")
+            header_lines.insert(
+                1,
+                (
+                    "**When you'll see it:** Automatically posted when voting "
+                    "opens, or returned by `/musicleague playlist`.\n"
+                    "**Visibility:** Public announcement; the `/playlist` "
+                    "command copy is ephemeral to its caller."
+                ),
+            )
         if notification_role:
             header_lines.append(notification_role)
         header_text = "\n".join(header_lines)
@@ -886,7 +929,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         current_page = []
         current_page_length = 0
         for number, song in enumerate(submissions, start=1):
-            entry_text = self._submission_component_text(number, song)
+            entry_text = self._submission_component_text(number, song, guild)
             if current_page and (
                 len(current_page) >= 5
                 or current_page_length + len(entry_text) > max_page_text
@@ -925,6 +968,16 @@ class MusicLeague(commands.Cog, name="musicleague"):
                             "## 🎧 The listening party continues\n"
                             f"### ✨ This week's theme: **{theme}**\n"
                             f"Playlist page {page_index + 1} of {len(pages)}"
+                            + (
+                                "\n\n**When you'll see it:** Automatically "
+                                "posted when voting opens, or returned by "
+                                "`/musicleague playlist`.\n"
+                                "**Visibility:** Public announcement; the "
+                                "`/playlist` command copy is ephemeral to "
+                                "its caller."
+                                if preview
+                                else ""
+                            )
                         )
                     )
                 )
@@ -1019,6 +1072,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 submissions,
                 prompt,
                 deadline,
+                guild=ctx.guild,
             )
         except RuntimeError:
             LOGGER.exception(
@@ -1213,6 +1267,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 round_data.get("prompt"),
                 deadline,
                 notification_role=role_mention,
+                guild=guild,
             )
         except RuntimeError:
             LOGGER.exception(
@@ -1530,6 +1585,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "**Every button in this gallery is disabled.** Nothing here "
                     "will submit a song or change a ballot."
                 ),
+                when="An administrator runs `/musicleague preview`.",
+                visibility="Public in the channel where the preview is run.",
             )
         )
 
@@ -1546,12 +1603,21 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     f"Current phase: **{phase}**\n"
                     f"Schedule time zone: `{timezone_name}`"
                 ),
+                when="A user runs `/musicleague` to check the current week and phase.",
+                visibility=(
+                    "Ephemeral for the slash command; public for the prefix command."
+                ),
             )
         )
         opening_embed = _submission_open_embed(
             week_start,
             timezone_name,
             "A song that feels like the first sunny day after a long winter",
+        )
+        opening_embed.description += (
+            "\n\n**When you'll see it:** Automatically posted in the configured "
+            "announcement channel when submissions open.\n"
+            "**Visibility:** Public."
         )
         await post(
             opening_embed,
@@ -1562,7 +1628,12 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "🎉 Song added",
                 "### You're in!\n\nYour song is on this week's lineup. We can't "
                 "wait to hear what everyone brings. 🎧",
-                EMBED_SUCCESS,
+                when=(
+                    "After your song is submitted successfully with `/submit` "
+                    "or the submit button."
+                ),
+                visibility="Ephemeral to the submitting user.",
+                colour=EMBED_SUCCESS,
             )
         )
         await post(
@@ -1570,7 +1641,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "🔄 Submission updated",
                 "### New pick, new vibes!\n\n"
                 "Your previous song has been replaced.",
-                EMBED_SUCCESS,
+                when="After you replace your existing song with a successful submission.",
+                visibility="Ephemeral to the submitting user.",
+                colour=EMBED_SUCCESS,
             )
         )
         await post(
@@ -1579,7 +1652,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "### Great minds think alike!\n\nThat track is already in this "
                 "week's lineup. Pick another song so we can keep the mix full of "
                 "surprises.",
-                EMBED_WARNING,
+                when="When a submitted track matches another user's entry.",
+                visibility="Ephemeral to the submitting user.",
+                colour=EMBED_WARNING,
             )
         )
         await post(
@@ -1588,7 +1663,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "### This round's lineup is locked in\n\n"
                 "The fun isn't over. "
                 "Listen in and cast your votes, then bring us a fresh pick next round.",
-                EMBED_WARNING,
+                when="When you try to submit after the submission phase has closed.",
+                visibility="Ephemeral to the submitting user.",
+                colour=EMBED_WARNING,
             )
         )
 
@@ -1600,7 +1677,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "Get your headphones ready—the full lineup appears when "
                     "voting opens."
                 ),
-                EMBED_WARNING,
+                when="When `/playlist` is used before the voting phase opens.",
+                visibility=(
+                    "Ephemeral for the slash command; public for the prefix command."
+                ),
+                colour=EMBED_WARNING,
             )
         )
         sample_submissions = [
@@ -1630,6 +1711,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "A song that feels like the first sunny day after a long winter",
                 self._get_voting_deadline(week_start, timezone_name),
                 preview=True,
+                guild=ctx.guild,
             )
             for view in playlist_views:
                 await ctx.send(view=view, allowed_mentions=allowed_mentions)
@@ -1639,6 +1721,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 (
                     "This server's Discord version doesn't support the interactive "
                     "playlist layout. Here's a sample of the playlist instead."
+                ),
+                when="The playlist is posted when voting opens, or shown with `/playlist`.",
+                visibility=(
+                    "Public announcement; the `/playlist` command copy is ephemeral "
+                    "to its caller."
                 ),
             )
             for song in sample_submissions:
@@ -1659,6 +1746,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "**On this song:** 1 point\n\n"
                 "Your choices stay private until the round wraps."
             ),
+            when="When you click Vote on someone else's song in the playlist.",
+            visibility="Ephemeral to the voter.",
         )
         await post(
             picker_embed,
@@ -1669,7 +1758,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "🙅 Your song is off limits",
                 "## Your song is off limits\n\n"
                 "Give those points to another entry you love!",
-                EMBED_WARNING,
+                when="When you click Vote on your own song.",
+                visibility="Ephemeral to the voter.",
+                colour=EMBED_WARNING,
             )
         )
         await post(
@@ -1678,7 +1769,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "### Your ballot is updated\n\n"
                 "Vote saved. You have 6/7 points allocated.\n\n"
                 "Your ballot stays private until results day. 🎶",
-                EMBED_SUCCESS,
+                when="After you choose a point value for a song.",
+                visibility="Ephemeral to the voter.",
+                colour=EMBED_SUCCESS,
             )
         )
         await post(
@@ -1687,7 +1780,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "### Your ballot is updated\n\n"
                 "Vote removed. You have 6/7 points allocated.\n\n"
                 "Your ballot stays private until results day. 🎶",
-                EMBED_SUCCESS,
+                when="After you remove your points from a song.",
+                visibility="Ephemeral to the voter.",
+                colour=EMBED_SUCCESS,
             )
         )
         await post(
@@ -1700,6 +1795,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "• **A Little More Daylight** — 2 points\n"
                     "• **Dancing Through the Rain** — 1 point"
                 ),
+                when="When `/myvotes` is used and your ballot contains votes.",
+                visibility="Ephemeral to the requesting user.",
             )
         )
         await post(
@@ -1710,7 +1807,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "You haven't allocated any yet.\n\n"
                     "## 0 / 7 points used"
                 ),
-                EMBED_WARNING,
+                when="When `/myvotes` is used before you have cast any votes.",
+                visibility="Ephemeral to the requesting user.",
+                colour=EMBED_WARNING,
             )
         )
         await post(
@@ -1718,7 +1817,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "🏆 No results yet",
                 "### The first round is still underway\n\n"
                 "The leaderboard will land here as soon as the first round wraps.",
-                EMBED_WARNING,
+                when="When `/scoreboard` is used before a completed round has results.",
+                visibility=(
+                    "Ephemeral for the slash command; public for the prefix command."
+                ),
+                colour=EMBED_WARNING,
             )
         )
         completed_week_start = (
@@ -1735,7 +1838,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "The winner gets to choose a future playlist theme. "
                     "Congratulations!"
                 ),
-                EMBED_SUCCESS,
+                when="When `/scoreboard` is used after the previous round is complete.",
+                visibility=(
+                    "Ephemeral for the slash command; public for the prefix command."
+                ),
+                colour=EMBED_SUCCESS,
             )
         )
         await post(
@@ -1744,7 +1851,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "### Your theme is locked in!\n\n"
                 f"**Week of {get_prompt_target_week(week_start)}**\n\n"
                 "Start thinking about the song that will set the mood!",
-                EMBED_SUCCESS,
+                when=(
+                    "After a previous-round winner successfully sets the next "
+                    "theme with `/prompt`."
+                ),
+                visibility=(
+                    "Ephemeral for the slash command; public for the prefix command."
+                ),
+                colour=EMBED_SUCCESS,
             )
         )
 
