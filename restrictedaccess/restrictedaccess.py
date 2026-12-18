@@ -203,7 +203,9 @@ class ModeratorActionsButton(discord.ui.Button):
              if self.cog._request_thread_id(value) == interaction.channel_id),
             None,
         )
-        if request is None or request.get("status") not in ("pending", "denied", "approved"):
+        if request is None or request.get("status") not in (
+            "pending", "denied", "approved", "cleared"
+        ):
             await interaction.response.send_message(
                 "This conversation is no longer associated with an active review.",
                 ephemeral=True,
@@ -214,7 +216,7 @@ class ModeratorActionsButton(discord.ui.Button):
             view=ThreadActionsView(
                 self.cog,
                 interaction.user.id,
-                allow_restore=request.get("status") != "approved",
+                allow_restore=request.get("status") not in ("approved", "cleared"),
                 allow_kick=request.get("status") == "denied",
             ),
             ephemeral=True,
@@ -492,21 +494,16 @@ class RestrictedAccess(commands.Cog, name="restricted"):
     async def _submit_request_locked(self, interaction, reason, guild_config):
         guild = interaction.guild
         requests = await guild_config.requests()
-        pending_id = next(
-            (
-                request_id
-                for request_id, request in requests.items()
-                if request.get("user_id") == interaction.user.id
-                and request.get("status") == "pending"
-            ),
-            None,
-        )
-        if pending_id is not None:
-            handled = await self._recover_pending_request(
-                interaction, reason, guild_config, pending_id
+        if any(
+            request.get("user_id") == interaction.user.id
+            and request.get("status") == "pending"
+            for request in requests.values()
+        ):
+            await interaction.followup.send(
+                "You already have a request awaiting moderator review.",
+                ephemeral=True,
             )
-            if handled:
-                return
+            return
 
         review_channel_id = await guild_config.review_channel_id()
         review_channel = guild.get_channel(review_channel_id) if review_channel_id else None
@@ -548,93 +545,6 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             "They'll review it as soon as they can.",
             ephemeral=True,
         )
-
-    async def _recover_pending_request(self, interaction, reason, guild_config, request_id):
-        guild = interaction.guild
-        lock = self._review_locks.setdefault((guild.id, request_id), asyncio.Lock())
-        async with lock:
-            request = (await guild_config.requests()).get(request_id)
-            if request is None or request.get("status") != "pending":
-                return False
-
-            message_id = request.get("review_message_id")
-            channel_id = request.get("review_channel_id") or await guild_config.review_channel_id()
-            if not message_id or not channel_id:
-                LOGGER.warning(
-                    "Cannot verify incomplete review request %s in guild %s", request_id, guild.id
-                )
-                await interaction.followup.send(
-                    "I couldn't check your existing request. Please contact a moderator.",
-                    ephemeral=True,
-                )
-                return True
-
-            try:
-                channel = guild.get_channel(channel_id)
-                if channel is None:
-                    channel = await guild.fetch_channel(channel_id)
-                if not isinstance(channel, discord.TextChannel):
-                    raise ValueError("the saved review channel is not a text channel")
-                if guild.me is None:
-                    raise ValueError("the bot's server member is unavailable")
-                permissions = channel.permissions_for(guild.me)
-                if not permissions.view_channel or not permissions.read_message_history:
-                    raise ValueError("the bot cannot read the saved review channel")
-                await channel.fetch_message(message_id)
-            except discord.NotFound:
-                pass
-            except (discord.Forbidden, discord.HTTPException, ValueError):
-                LOGGER.warning(
-                    "Could not verify review request %s in guild %s",
-                    request_id,
-                    guild.id,
-                    exc_info=True,
-                )
-                await interaction.followup.send(
-                    "I couldn't check your existing request. Please contact a moderator.",
-                    ephemeral=True,
-                )
-                return True
-            else:
-                await interaction.followup.send(
-                    "You already have a request awaiting moderator review.",
-                    ephemeral=True,
-                )
-                return True
-
-            review_channel_id = await guild_config.review_channel_id()
-            review_channel = guild.get_channel(review_channel_id) if review_channel_id else None
-            if review_channel is None and review_channel_id:
-                try:
-                    review_channel = await guild.fetch_channel(review_channel_id)
-                except discord.NotFound:
-                    review_channel = None
-            if not isinstance(review_channel, discord.TextChannel):
-                await interaction.followup.send(
-                    "The moderator review channel isn't configured correctly. "
-                    "Please contact a moderator.",
-                    ephemeral=True,
-                )
-                return True
-
-            updated_request = dict(request, resubmission_reason=reason)
-            thread_id = self._request_thread_id(request)
-            status = f"Conversation: <#{thread_id}>" if thread_id else None
-            message = await review_channel.send(
-                embed=_review_embed(updated_request, status),
-                view=ReviewView(self, request_id),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            async with guild_config.requests() as requests:
-                requests[request_id]["review_message_id"] = message.id
-                requests[request_id]["review_channel_id"] = review_channel.id
-                requests[request_id]["resubmission_reason"] = reason
-            await interaction.followup.send(
-                "Your earlier review message was missing, so your request and new "
-                "message have been sent to the moderation team.",
-                ephemeral=True,
-            )
-            return True
 
     async def _review_request(
         self, interaction, request_id, *, approve, denial_reason=None, review_message=None
@@ -1038,7 +948,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             None,
         )
         if request_id is None or requests[request_id].get("status") not in (
-            "pending", "denied", "approved"
+            "pending", "denied", "approved", "cleared"
         ):
             await interaction.response.send_message(
                 "This conversation is not associated with an active access review.",
@@ -1046,9 +956,9 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             )
             return
 
-        if requests[request_id]["status"] == "approved" and action != "resolve":
+        if requests[request_id]["status"] in ("approved", "cleared") and action != "resolve":
             await interaction.response.send_message(
-                "This request was already approved; only thread closure remains.",
+                "This request is no longer pending; only thread closure remains.",
                 ephemeral=True,
             )
             return
@@ -1629,6 +1539,87 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         """Remove the configured moderator role."""
         await self.config.guild(ctx.guild).staff_role_id.set(None)
         await self._send_context(ctx, "The authorized staff role was removed.")
+
+    @restricted.command(name="clearrequests")
+    @commands.guild_only()
+    async def clear_requests(self, ctx, member: discord.Member):
+        """Clear a member's pending requests so they can request another review."""
+        if not await self._can_moderate(ctx.guild, ctx.author):
+            await self._send_context(ctx, "You aren't authorized to clear requests.")
+            return
+        if ctx.interaction is not None:
+            await ctx.defer(ephemeral=True)
+
+        guild_config = self.config.guild(ctx.guild)
+        submission_lock = self._submission_locks.setdefault(
+            (ctx.guild.id, member.id), asyncio.Lock()
+        )
+        cleared = 0
+        update_failures = 0
+        async with submission_lock:
+            requests = await guild_config.requests()
+            request_ids = [
+                request_id
+                for request_id, request in requests.items()
+                if request.get("user_id") == member.id and request.get("status") == "pending"
+            ]
+            for request_id in request_ids:
+                lock = self._review_locks.setdefault((ctx.guild.id, request_id), asyncio.Lock())
+                async with lock:
+                    async with guild_config.requests() as requests:
+                        request = requests.get(request_id)
+                        if request is None or request.get("status") != "pending":
+                            continue
+                        request["status"] = "cleared"
+                        request["reviewed_by"] = ctx.author.id
+                        request["reviewed_at"] = datetime.now(timezone.utc).timestamp()
+                        request = dict(request)
+                    cleared += 1
+                    if not await self._disable_cleared_review(
+                        ctx.guild, guild_config, request_id, request, ctx.author.id
+                    ):
+                        update_failures += 1
+
+        if not cleared:
+            await self._send_context(ctx, f"{member.mention} has no pending requests.")
+            return
+        message = (
+            f"Cleared {cleared} pending request(s) for {member.mention}. "
+            "They can now request another review."
+        )
+        if update_failures:
+            message += (
+                f" I couldn't update {update_failures} review message(s); "
+                "their controls will no longer work."
+            )
+        await self._send_context(ctx, message)
+
+    async def _disable_cleared_review(self, guild, guild_config, request_id, request, moderator_id):
+        message_id = request.get("review_message_id")
+        if not message_id:
+            return True
+        channel_id = request.get("review_channel_id") or await guild_config.review_channel_id()
+        try:
+            if not channel_id:
+                raise ValueError("the review channel is not configured")
+            channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                raise ValueError("the review channel is not a text channel")
+            message = await channel.fetch_message(message_id)
+            await message.edit(
+                embed=_review_embed(request, f"Cleared by <@{moderator_id}>"),
+                view=ReviewView(self, request_id, disabled=True),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.NotFound:
+            return True
+        except (discord.Forbidden, discord.HTTPException, ValueError):
+            LOGGER.warning(
+                "Could not update cleared review request %s in guild %s",
+                request_id, guild.id, exc_info=True,
+            )
+            return False
+        return True
 
     @restricted.command(name="restrict")
     @commands.guild_only()

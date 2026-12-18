@@ -93,12 +93,10 @@ conversations are Discord messages subject to the server's retention policy.
 If access is restored, the member may lose access to the thread along with the
 restricted channel. On cog reload, existing pending review cards are updated
 with the follow-up button when the bot can access their review channel.
-If a pending review card was deleted, the member can request a review again;
-the original request and their new message are reposted to the review channel,
-keeping any existing conversation. The bot needs Read Message History in the
-original review channel to check whether the card still exists. If it cannot
-verify that, it asks the member to contact a moderator instead of posting a
-duplicate.
+If a pending review card was deleted, an authorized moderator can use
+`/restricted clearrequests member:<member>` to clear that member's pending
+requests so they can request another review. Completed decisions remain in the
+history, and any existing review thread can still be resolved and closed.
 If a review cannot find the restricted channel, `[p]restricted` shows the
 configured channel ID even when it is absent from the bot's cache; review
 threads also try to fetch the configured channel from Discord.

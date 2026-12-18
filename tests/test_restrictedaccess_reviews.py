@@ -110,6 +110,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.member.id = 11
         self.member.mention = "<@11>"
         self.member.top_role = 5
+        self.member.remove_roles = AsyncMock()
         self.moderator = MagicMock()
         self.moderator.id = 12
         self.moderator.top_role = 10
@@ -169,94 +170,87 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_not_awaited()
         self.assertIn("already have a request", self.interaction.followup.send.await_args.args[0])
 
-    async def test_deleted_review_card_is_reposted_with_new_message(self):
-        self.setup_request_submission()
-        self.request["review_thread_id"] = 30
-        response = MagicMock(status=404, reason="Not Found")
-        self.channel.fetch_message.side_effect = discord.NotFound(response, "missing")
-        await self.cog._submit_request(self.interaction, "I would still like to join.")
-        self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.request["review_message_id"], 51)
-        self.assertEqual(self.request["review_thread_id"], 30)
-        self.assertEqual(self.request["status"], "pending")
-        self.assertEqual(self.request["resubmission_reason"], "I would still like to join.")
-        self.assertIn(
-            "I would still like to join.",
-            self.channel.send.await_args.kwargs["embed"].description,
-        )
-        self.assertIn("<#30>", self.channel.send.await_args.kwargs["embed"].description)
-        self.assertIn("sent", self.interaction.followup.send.await_args.args[0])
+    def clear_requests_context(self):
+        ctx = MagicMock()
+        ctx.guild = self.guild
+        ctx.author = self.moderator
+        ctx.interaction = None
+        ctx.send = AsyncMock()
+        return ctx
 
-    async def test_inaccessible_review_card_does_not_create_duplicate(self):
+    async def test_clear_pending_request_allows_new_request_and_preserves_history(self):
         self.setup_request_submission()
+        ctx = self.clear_requests_context()
+        self.requests["old"] = dict(self.request, status="approved")
+        self.requests["other"] = dict(self.request, user_id=99)
+        response = MagicMock(status=404, reason="Not Found")
+        self.channel.fetch_message.side_effect = discord.NotFound(response, "deleted")
+        await self.cog.clear_requests(ctx, self.member)
+        self.assertEqual(self.request["status"], "cleared")
+        self.assertEqual(self.requests["old"]["status"], "approved")
+        self.assertEqual(self.requests["other"]["status"], "pending")
+        self.assertIn("1", ctx.send.await_args.args[0])
+        await self.cog._submit_request(self.interaction, "I would still like to join.")
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(sum(r["status"] == "pending" for r in self.requests.values()), 2)
+
+    async def test_only_authorized_moderators_can_clear_requests(self):
+        self.cog._can_moderate.return_value = False
+        ctx = self.clear_requests_context()
+        await self.cog.clear_requests(ctx, self.member)
+        self.assertEqual(self.request["status"], "pending")
+        self.assertIn("aren't authorized", ctx.send.await_args.args[0])
+
+    async def test_clearing_disables_existing_review_card(self):
+        self.setup_request_submission()
+        ctx = self.clear_requests_context()
+        await self.cog.clear_requests(ctx, self.member)
+        view = self.review_message.edit.await_args.kwargs["view"]
+        self.assertTrue(all(item.disabled for item in view.children))
+        self.assertIn("Cleared", self.review_message.edit.await_args.kwargs["embed"].description)
+
+    async def test_clear_warns_if_review_card_cannot_be_updated(self):
+        self.setup_request_submission()
+        ctx = self.clear_requests_context()
         response = MagicMock(status=403, reason="Forbidden")
         self.channel.fetch_message.side_effect = discord.Forbidden(response, "missing access")
-        await self.cog._submit_request(self.interaction, "I would like to join.")
-        self.channel.send.assert_not_awaited()
-        self.assertEqual(self.request["review_message_id"], 50)
-        self.assertIn("couldn't check", self.interaction.followup.send.await_args.args[0])
+        await self.cog.clear_requests(ctx, self.member)
+        self.assertEqual(self.request["status"], "cleared")
+        self.assertIn("couldn't update", ctx.send.await_args.args[0])
 
-    async def test_missing_history_permission_cannot_be_mistaken_for_deleted_card(self):
-        self.setup_request_submission()
-        self.channel.permissions_for.return_value.read_message_history = False
-        await self.cog._submit_request(self.interaction, "I would like to join.")
-        self.channel.fetch_message.assert_not_awaited()
-        self.channel.send.assert_not_awaited()
-        self.assertIn("couldn't check", self.interaction.followup.send.await_args.args[0])
-
-    async def test_deleted_old_review_channel_reposts_to_current_channel(self):
-        self.setup_request_submission()
-        current_channel = MagicMock(spec=discord.TextChannel)
-        current_channel.id = 60
-        current_channel.send = AsyncMock(return_value=types.SimpleNamespace(id=61))
-        self.guild_config.review_channel_id.return_value = current_channel.id
-        self.guild.get_channel.side_effect = lambda channel_id: (
-            current_channel if channel_id == current_channel.id else None
+    async def test_cleared_request_thread_can_be_resolved_but_not_restore_access(self):
+        self.request["status"] = "cleared"
+        self.request["review_thread_id"] = self.thread.id
+        await self.module.ModeratorActionsButton(self.cog).callback(self.interaction)
+        view = self.interaction.response.send_message.await_args.kwargs["view"]
+        self.assertEqual([item.action for item in view.children], ["resolve"])
+        await self.cog._resolve_thread(self.interaction, action="restore")
+        self.member.remove_roles.assert_not_awaited()
+        await self.cog._resolve_thread(self.interaction, action="resolve")
+        self.thread.edit.assert_awaited_once_with(
+            archived=True, locked=True, reason="Access review resolved"
         )
-        response = MagicMock(status=404, reason="Not Found")
-        self.guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(response, "missing"))
-        await self.cog._submit_request(self.interaction, "I would still like to join.")
-        current_channel.send.assert_awaited_once()
-        self.assertEqual(self.request["review_channel_id"], 60)
-        self.assertEqual(self.request["review_message_id"], 61)
 
-    async def test_uncached_review_channel_can_be_used_for_recovery(self):
-        self.setup_request_submission()
-        self.guild.get_channel.return_value = None
-        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
-        response = MagicMock(status=404, reason="Not Found")
-        self.channel.fetch_message.side_effect = discord.NotFound(response, "missing")
-        await self.cog._submit_request(self.interaction, "I would still like to join.")
-        self.channel.send.assert_awaited_once()
-        self.assertEqual(self.request["review_message_id"], 51)
-
-    async def test_simultaneous_retries_only_repost_one_review_card(self):
-        self.setup_request_submission()
-        response = MagicMock(status=404, reason="Not Found")
-        self.channel.fetch_message.side_effect = [
-            discord.NotFound(response, "missing"), self.review_message
-        ]
-        sending = asyncio.Event()
-        finish_send = asyncio.Event()
-
-        async def send(**kwargs):
-            sending.set()
-            await finish_send.wait()
-            return types.SimpleNamespace(id=51)
-
-        self.channel.send.side_effect = send
-        first = asyncio.create_task(
-            self.cog._submit_request(self.interaction, "I would still like to join.")
-        )
-        await sending.wait()
-        second = asyncio.create_task(
-            self.cog._submit_request(self.interaction, "I would still like to join.")
-        )
+    async def test_clear_does_not_override_concurrent_review_decision(self):
+        ctx = self.clear_requests_context()
+        lock = asyncio.Lock()
+        self.cog._review_locks[(self.guild.id, self.request_id)] = lock
+        await lock.acquire()
+        task = asyncio.create_task(self.cog.clear_requests(ctx, self.member))
         await asyncio.sleep(0)
-        finish_send.set()
-        await asyncio.gather(first, second)
-        self.channel.send.assert_awaited_once()
-        self.assertEqual(self.request["review_message_id"], 51)
+        self.request["status"] = "approved"
+        lock.release()
+        await task
+        self.assertEqual(self.request["status"], "approved")
+        self.assertIn("no pending requests", ctx.send.await_args.args[0])
+
+    async def test_cleared_review_card_cannot_apply_a_stale_decision(self):
+        ctx = self.clear_requests_context()
+        await self.cog.clear_requests(ctx, self.member)
+        await self.cog._review_request(self.interaction, self.request_id, approve=True)
+        self.member.remove_roles.assert_not_awaited()
+        self.assertEqual(self.request["status"], "cleared")
+        self.assertIn("already been reviewed", self.interaction.followup.send.await_args.args[0])
 
     async def test_deny_button_asks_for_reason_before_changing_request(self):
         await self.cog._review_request(self.interaction, self.request_id, approve=False)
