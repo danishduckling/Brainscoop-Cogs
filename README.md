@@ -93,17 +93,23 @@ conversations are Discord messages subject to the server's retention policy.
 If access is restored, the member may lose access to the thread along with the
 restricted channel. On cog reload, existing pending review cards are updated
 with the follow-up button when the bot can access their review channel.
+If a pending review card was deleted, the member can request a review again;
+the original request and their new message are reposted to the review channel,
+keeping any existing conversation. The bot needs Read Message History in the
+original review channel to check whether the card still exists. If it cannot
+verify that, it asks the member to contact a moderator instead of posting a
+duplicate.
 If a review cannot find the restricted channel, `[p]restricted` shows the
 configured channel ID even when it is absent from the bot's cache; review
 threads also try to fetch the configured channel from Discord.
 Setting `/restricted channel` succeeds only after the instructions are pinned;
 the appearance of a posted message alone does not confirm the setting was saved.
-If pinning fails, check the bot's Manage Messages permission and the channel's
+If pinning fails, check the bot's Pin Messages permission and the channel's
 pinned-message limit, then run the command again. The previous setting is retained.
 
 | Package | Status | Notes |
 | --- | --- | --- |
-| `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Manage Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
+| `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Pin Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
 | `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Modified from [TrustyJAID/Trusty-cogs](https://github.com/TrustyJAID/Trusty-cogs/tree/master/extendedmodlog). The upstream authors and license are retained. |
 | `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. The separate `AAA3A_utils` cog repository is not required. |

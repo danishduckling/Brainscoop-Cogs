@@ -48,6 +48,8 @@ def _review_embed(request, status=None):
         f"**Account ID:** `{request['user_id']}`\n\n"
         f"**Their message:**\n{request['reason']}"
     )
+    if request.get("resubmission_reason"):
+        description += f"\n\n**Their new message:**\n{request['resubmission_reason']}"
     if status:
         description += f"\n\n**Review outcome:** {status}"
     return discord.Embed(
@@ -342,6 +344,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
     def __init__(self, bot):
         self.bot = bot
         self._review_locks = {}
+        self._submission_locks = {}
         self.config = Config.get_conf(
             self,
             identifier=773641092855,
@@ -482,17 +485,28 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             )
             return
 
+        lock = self._submission_locks.setdefault((guild.id, interaction.user.id), asyncio.Lock())
+        async with lock:
+            await self._submit_request_locked(interaction, reason, guild_config)
+
+    async def _submit_request_locked(self, interaction, reason, guild_config):
+        guild = interaction.guild
         requests = await guild_config.requests()
-        if any(
-            request.get("user_id") == interaction.user.id
-            and request.get("status") == "pending"
-            for request in requests.values()
-        ):
-            await interaction.followup.send(
-                "You already have a request awaiting moderator review.",
-                ephemeral=True,
+        pending_id = next(
+            (
+                request_id
+                for request_id, request in requests.items()
+                if request.get("user_id") == interaction.user.id
+                and request.get("status") == "pending"
+            ),
+            None,
+        )
+        if pending_id is not None:
+            handled = await self._recover_pending_request(
+                interaction, reason, guild_config, pending_id
             )
-            return
+            if handled:
+                return
 
         review_channel_id = await guild_config.review_channel_id()
         review_channel = guild.get_channel(review_channel_id) if review_channel_id else None
@@ -534,6 +548,93 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             "They'll review it as soon as they can.",
             ephemeral=True,
         )
+
+    async def _recover_pending_request(self, interaction, reason, guild_config, request_id):
+        guild = interaction.guild
+        lock = self._review_locks.setdefault((guild.id, request_id), asyncio.Lock())
+        async with lock:
+            request = (await guild_config.requests()).get(request_id)
+            if request is None or request.get("status") != "pending":
+                return False
+
+            message_id = request.get("review_message_id")
+            channel_id = request.get("review_channel_id") or await guild_config.review_channel_id()
+            if not message_id or not channel_id:
+                LOGGER.warning(
+                    "Cannot verify incomplete review request %s in guild %s", request_id, guild.id
+                )
+                await interaction.followup.send(
+                    "I couldn't check your existing request. Please contact a moderator.",
+                    ephemeral=True,
+                )
+                return True
+
+            try:
+                channel = guild.get_channel(channel_id)
+                if channel is None:
+                    channel = await guild.fetch_channel(channel_id)
+                if not isinstance(channel, discord.TextChannel):
+                    raise ValueError("the saved review channel is not a text channel")
+                if guild.me is None:
+                    raise ValueError("the bot's server member is unavailable")
+                permissions = channel.permissions_for(guild.me)
+                if not permissions.view_channel or not permissions.read_message_history:
+                    raise ValueError("the bot cannot read the saved review channel")
+                await channel.fetch_message(message_id)
+            except discord.NotFound:
+                pass
+            except (discord.Forbidden, discord.HTTPException, ValueError):
+                LOGGER.warning(
+                    "Could not verify review request %s in guild %s",
+                    request_id,
+                    guild.id,
+                    exc_info=True,
+                )
+                await interaction.followup.send(
+                    "I couldn't check your existing request. Please contact a moderator.",
+                    ephemeral=True,
+                )
+                return True
+            else:
+                await interaction.followup.send(
+                    "You already have a request awaiting moderator review.",
+                    ephemeral=True,
+                )
+                return True
+
+            review_channel_id = await guild_config.review_channel_id()
+            review_channel = guild.get_channel(review_channel_id) if review_channel_id else None
+            if review_channel is None and review_channel_id:
+                try:
+                    review_channel = await guild.fetch_channel(review_channel_id)
+                except discord.NotFound:
+                    review_channel = None
+            if not isinstance(review_channel, discord.TextChannel):
+                await interaction.followup.send(
+                    "The moderator review channel isn't configured correctly. "
+                    "Please contact a moderator.",
+                    ephemeral=True,
+                )
+                return True
+
+            updated_request = dict(request, resubmission_reason=reason)
+            thread_id = self._request_thread_id(request)
+            status = f"Conversation: <#{thread_id}>" if thread_id else None
+            message = await review_channel.send(
+                embed=_review_embed(updated_request, status),
+                view=ReviewView(self, request_id),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            async with guild_config.requests() as requests:
+                requests[request_id]["review_message_id"] = message.id
+                requests[request_id]["review_channel_id"] = review_channel.id
+                requests[request_id]["resubmission_reason"] = reason
+            await interaction.followup.send(
+                "Your earlier review message was missing, so your request and new "
+                "message have been sent to the moderation team.",
+                ephemeral=True,
+            )
+            return True
 
     async def _review_request(
         self, interaction, request_id, *, approve, denial_reason=None, review_message=None
@@ -1339,15 +1440,17 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         """Set the restricted channel and post its pinned instructions."""
         bot_member = ctx.guild.me
         permissions = channel.permissions_for(bot_member)
+        # Older discord.py versions cannot preflight the Pin Messages permission.
+        can_pin = getattr(permissions, "pin_messages", None)
         if not (
             permissions.view_channel
             and permissions.send_messages
             and permissions.embed_links
-            and permissions.manage_messages
+            and can_pin is not False
         ):
             await self._send_context(
                 ctx,
-                "I need View Channel, Send Messages, Embed Links, and Manage "
+                "I need View Channel, Send Messages, Embed Links, and Pin "
                 "Messages permissions there to post and pin the instructions.",
             )
             return
@@ -1378,8 +1481,8 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 await self._send_context(
                     ctx,
                     "I couldn't update or pin the instructions; the restricted "
-                    "channel setting was not changed. Check my channel permissions "
-                    "and the pinned-message limit.",
+                    "channel setting was not changed. Check my Pin Messages "
+                    "permission and the channel's pinned-message limit.",
                 )
                 return
         else:
@@ -1419,7 +1522,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 await self._send_context(
                     ctx,
                     "I posted the instructions but couldn't pin them, so the "
-                    "restricted channel was not changed. Check my Manage Messages "
+                    "restricted channel was not changed. Check my Pin Messages "
                     "permission and the channel's pinned-message limit. "
                     f"Discord returned HTTP {error.status} (code {error.code})."
                     + cleanup_warning,

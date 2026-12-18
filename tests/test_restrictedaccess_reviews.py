@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import logging
 from pathlib import Path
@@ -101,6 +102,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.cog.config = MagicMock()
         self.cog.config.guild.return_value = self.guild_config
         self.cog._review_locks = {}
+        self.cog._submission_locks = {}
         self.cog._can_moderate = AsyncMock(return_value=True)
         self.cog._update_thread_decision = AsyncMock(return_value=True)
 
@@ -150,6 +152,111 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.interaction.response.send_modal = AsyncMock()
         self.interaction.response.defer = AsyncMock()
         self.interaction.followup.send = AsyncMock()
+
+    def setup_request_submission(self):
+        self.interaction.user = self.member
+        self.member.roles = [types.SimpleNamespace(id=70)]
+        self.guild_config.restricted_role_id = AsyncMock(return_value=70)
+        self.guild_config.review_channel_id = AsyncMock(return_value=self.channel.id)
+        self.request["review_channel_id"] = self.channel.id
+        self.request["review_message_id"] = 50
+        self.channel.fetch_message = AsyncMock(return_value=self.review_message)
+        self.channel.send = AsyncMock(return_value=types.SimpleNamespace(id=51))
+
+    async def test_existing_review_card_prevents_duplicate_request(self):
+        self.setup_request_submission()
+        await self.cog._submit_request(self.interaction, "I would like to join.")
+        self.channel.send.assert_not_awaited()
+        self.assertIn("already have a request", self.interaction.followup.send.await_args.args[0])
+
+    async def test_deleted_review_card_is_reposted_with_new_message(self):
+        self.setup_request_submission()
+        self.request["review_thread_id"] = 30
+        response = MagicMock(status=404, reason="Not Found")
+        self.channel.fetch_message.side_effect = discord.NotFound(response, "missing")
+        await self.cog._submit_request(self.interaction, "I would still like to join.")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.request["review_message_id"], 51)
+        self.assertEqual(self.request["review_thread_id"], 30)
+        self.assertEqual(self.request["status"], "pending")
+        self.assertEqual(self.request["resubmission_reason"], "I would still like to join.")
+        self.assertIn(
+            "I would still like to join.",
+            self.channel.send.await_args.kwargs["embed"].description,
+        )
+        self.assertIn("<#30>", self.channel.send.await_args.kwargs["embed"].description)
+        self.assertIn("sent", self.interaction.followup.send.await_args.args[0])
+
+    async def test_inaccessible_review_card_does_not_create_duplicate(self):
+        self.setup_request_submission()
+        response = MagicMock(status=403, reason="Forbidden")
+        self.channel.fetch_message.side_effect = discord.Forbidden(response, "missing access")
+        await self.cog._submit_request(self.interaction, "I would like to join.")
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.request["review_message_id"], 50)
+        self.assertIn("couldn't check", self.interaction.followup.send.await_args.args[0])
+
+    async def test_missing_history_permission_cannot_be_mistaken_for_deleted_card(self):
+        self.setup_request_submission()
+        self.channel.permissions_for.return_value.read_message_history = False
+        await self.cog._submit_request(self.interaction, "I would like to join.")
+        self.channel.fetch_message.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        self.assertIn("couldn't check", self.interaction.followup.send.await_args.args[0])
+
+    async def test_deleted_old_review_channel_reposts_to_current_channel(self):
+        self.setup_request_submission()
+        current_channel = MagicMock(spec=discord.TextChannel)
+        current_channel.id = 60
+        current_channel.send = AsyncMock(return_value=types.SimpleNamespace(id=61))
+        self.guild_config.review_channel_id.return_value = current_channel.id
+        self.guild.get_channel.side_effect = lambda channel_id: (
+            current_channel if channel_id == current_channel.id else None
+        )
+        response = MagicMock(status=404, reason="Not Found")
+        self.guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(response, "missing"))
+        await self.cog._submit_request(self.interaction, "I would still like to join.")
+        current_channel.send.assert_awaited_once()
+        self.assertEqual(self.request["review_channel_id"], 60)
+        self.assertEqual(self.request["review_message_id"], 61)
+
+    async def test_uncached_review_channel_can_be_used_for_recovery(self):
+        self.setup_request_submission()
+        self.guild.get_channel.return_value = None
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        response = MagicMock(status=404, reason="Not Found")
+        self.channel.fetch_message.side_effect = discord.NotFound(response, "missing")
+        await self.cog._submit_request(self.interaction, "I would still like to join.")
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.request["review_message_id"], 51)
+
+    async def test_simultaneous_retries_only_repost_one_review_card(self):
+        self.setup_request_submission()
+        response = MagicMock(status=404, reason="Not Found")
+        self.channel.fetch_message.side_effect = [
+            discord.NotFound(response, "missing"), self.review_message
+        ]
+        sending = asyncio.Event()
+        finish_send = asyncio.Event()
+
+        async def send(**kwargs):
+            sending.set()
+            await finish_send.wait()
+            return types.SimpleNamespace(id=51)
+
+        self.channel.send.side_effect = send
+        first = asyncio.create_task(
+            self.cog._submit_request(self.interaction, "I would still like to join.")
+        )
+        await sending.wait()
+        second = asyncio.create_task(
+            self.cog._submit_request(self.interaction, "I would still like to join.")
+        )
+        await asyncio.sleep(0)
+        finish_send.set()
+        await asyncio.gather(first, second)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.request["review_message_id"], 51)
 
     async def test_deny_button_asks_for_reason_before_changing_request(self):
         await self.cog._review_request(self.interaction, self.request_id, approve=False)
@@ -258,7 +365,8 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.guild_config.restricted_message_id = AsyncMock(return_value=None)
         self.guild_config.restricted_message_id.set = AsyncMock()
         self.channel.permissions_for.return_value = types.SimpleNamespace(
-            view_channel=True, send_messages=True, embed_links=True, manage_messages=True
+            view_channel=True, send_messages=True, embed_links=True,
+            manage_messages=False, pin_messages=True
         )
         self.channel.mention = "<#20>"
         message = MagicMock()
@@ -281,6 +389,23 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.guild_config.restricted_message_id.set.assert_awaited_once_with(42)
         self.assertIn("set to", ctx.send.await_args.args[0])
 
+    async def test_channel_setup_reports_missing_pin_permission_before_posting(self):
+        ctx, message = self.setup_channel_command()
+        permissions = self.channel.permissions_for.return_value
+        permissions.manage_messages = True
+        permissions.pin_messages = False
+        await self.cog.set_restricted_channel(ctx, self.channel)
+        self.channel.send.assert_not_awaited()
+        self.guild_config.restricted_channel_id.set.assert_not_awaited()
+        self.assertIn("Pin Messages", ctx.send.await_args.args[0])
+
+    async def test_channel_setup_allows_older_discord_py_without_pin_flag(self):
+        ctx, message = self.setup_channel_command()
+        del self.channel.permissions_for.return_value.pin_messages
+        await self.cog.set_restricted_channel(ctx, self.channel)
+        message.pin.assert_awaited_once()
+        self.guild_config.restricted_channel_id.set.assert_awaited_once_with(20)
+
     async def test_failed_pin_removes_post_and_explains_channel_was_not_saved(self):
         ctx, message = self.setup_channel_command()
         response = MagicMock(status=403, reason="Forbidden")
@@ -291,6 +416,7 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.guild_config.restricted_channel_id.set.assert_not_awaited()
         self.assertIn("couldn't pin", ctx.send.await_args.args[0])
         self.assertIn("not changed", ctx.send.await_args.args[0])
+        self.assertIn("Pin Messages", ctx.send.await_args.args[0])
 
     async def test_failed_pin_cleanup_reports_stray_message(self):
         ctx, message = self.setup_channel_command()

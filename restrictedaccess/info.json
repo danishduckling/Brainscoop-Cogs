@@ -1,10 +1,10 @@
 {
     "author": ["The Brain Scoop Community"],
     "description": "Manage restricted member access, private access requests, moderator reviews, and periodic restricted-role cleanup.",
-    "end_user_data_statement": "This cog stores the IDs of restricted members and reviewers, access requests, follow-up questions, denial reasons, review thread and message IDs, statuses, configured channel and role IDs, and schedule timestamps in the server's Red configuration. Access request data can be exported or deleted through Red's user data commands. Review conversations are Discord messages governed by the server's retention policies.",
+    "end_user_data_statement": "This cog stores the IDs of restricted members and reviewers, access requests and resubmitted messages, follow-up questions, denial reasons, review thread and message IDs, statuses, configured channel and role IDs, and schedule timestamps in the server's Red configuration. Access request data can be exported or deleted through Red's user data commands. Review conversations are Discord messages governed by the server's retention policies.",
     "hidden": false,
     "disabled": false,
-    "install_msg": "Thanks for installing Restricted Access. Configure the restricted channel, restricted role, review channel, and moderator role with `/restricted`. The bot needs Manage Roles, Manage Messages, Ban Members, Create Private Threads, Send Messages in Threads, Manage Threads, and the Server Members intent for the complete workflow.",
+    "install_msg": "Thanks for installing Restricted Access. Configure the restricted channel, restricted role, review channel, and moderator role with `/restricted`. The bot needs Manage Roles, Pin Messages, Ban Members, Create Private Threads, Send Messages in Threads, Manage Threads, and the Server Members intent for the complete workflow.",
     "min_bot_version": "3.5.0",
     "name": "restrictedaccess",
     "short": "Restricted member access and review requests.",
