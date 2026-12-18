@@ -37,11 +37,6 @@ EMBED_ACCENT = discord.Colour.from_rgb(139, 92, 246)
 EMBED_SUCCESS = discord.Colour.from_rgb(66, 186, 120)
 EMBED_WARNING = discord.Colour.from_rgb(242, 170, 61)
 EMBED_ERROR = discord.Colour.from_rgb(222, 82, 82)
-MUSIC_LEAGUE_BANNER_URL = (
-    "https://raw.githubusercontent.com/danishduckling/Brainscoop-Cogs/main/"
-    "musicleague/assets/music-league-banner.png"
-)
-
 MUSIC_LEAGUE_RENDERER = MusicLeagueRenderer(
     os.path.join(os.path.dirname(__file__), "assets")
 )
@@ -49,8 +44,6 @@ MUSIC_LEAGUE_RENDERER = MusicLeagueRenderer(
 
 def _music_league_embed(title, description, colour=EMBED_ACCENT):
     embed = discord.Embed(title=title, description=description, colour=colour)
-    embed.set_author(name="THE BRAIN SCOOP  ·  MUSIC LEAGUE")
-    embed.set_image(url=MUSIC_LEAGUE_BANNER_URL)
     embed.set_footer(text="A weekly music challenge")
     return embed
 
@@ -74,20 +67,16 @@ def _music_league_layout_view(
 
     view = discord.ui.LayoutView(timeout=getattr(controls, "timeout", None))
     container = discord.ui.Container(accent_colour=embed.colour or EMBED_ACCENT)
-    banner_url = banner_media or (
-        embed.image.url if embed.image else MUSIC_LEAGUE_BANNER_URL
-    )
-    container.add_item(
-        discord.ui.MediaGallery().add_item(
-            media=banner_url,
-            description="Music League · weekly song challenge",
+    if banner_media:
+        container.add_item(
+            discord.ui.MediaGallery().add_item(
+                media=banner_media,
+                description="Music League · weekly song challenge",
+            )
         )
-    )
 
     if leading_text:
         container.add_item(discord.ui.TextDisplay(leading_text))
-    if embed.author.name:
-        container.add_item(discord.ui.TextDisplay(f"-# {embed.author.name}"))
     if embed.title:
         container.add_item(discord.ui.TextDisplay(f"## {embed.title}"))
     if embed.description:
@@ -1053,12 +1042,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
         for page_index, page_submissions in enumerate(pages):
             view = discord.ui.LayoutView(timeout=None)
             playlist_container = discord.ui.Container(accent_colour=accent)
-            playlist_container.add_item(
-                discord.ui.MediaGallery().add_item(
-                    media=banner_media or MUSIC_LEAGUE_BANNER_URL,
-                    description="Music League · weekly song challenge",
+            if banner_media:
+                playlist_container.add_item(
+                    discord.ui.MediaGallery().add_item(
+                        media=banner_media,
+                        description="Music League · weekly song challenge",
+                    )
                 )
-            )
             if page_index == 0:
                 playlist_container.add_item(discord.ui.TextDisplay(header_text))
                 playlist_container.add_item(discord.ui.Separator())
