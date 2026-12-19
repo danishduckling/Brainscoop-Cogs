@@ -130,12 +130,12 @@ This copy removes the runtime dependency on the separate ``AAA3A_utils`` cog
 repository. Red installs the remaining Python requirements from this cog's
 metadata.
 
-If GuildStats reports that Plotly and Kaleido are incompatible, the bot owner
-must run ``[p]pipinstall "plotly<6.1"`` and then
-``[p]reload guildstats``. GuildStats pins that Plotly line because its bundled
-image exporter uses ``kaleido==0.1.0``. Top, weekly, and monthly leaderboards
-render their charts directly with Pillow when the external image exporter is
-unavailable.
+GuildStats requires Plotly 6.1 or newer and Kaleido 1 or newer for chart export.
+If either package is missing, the bot owner can install the current exporter
+with ``[p]pipinstall "kaleido>=1"``. Kaleido 1 requires Chrome or Chromium on
+the bot host; after installing the packages or browser, run
+``[p]reload guildstats``. Top, weekly, and monthly leaderboards render their
+charts directly with Pillow when the external image exporter is unavailable.
 
 --------
 Credits:

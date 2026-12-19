@@ -4023,8 +4023,9 @@ class GuildStats(commands.Cog):
                 raise commands.UserFeedbackCheckFailure(
                     _(
                         "GuildStats cannot export charts because Plotly and Kaleido are "
-                        "incompatible or Kaleido is missing. Ask the bot owner to run "
-                        '`[p]pipinstall "plotly<6.1"` and then `[p]reload guildstats`.',
+                        "incompatible, Kaleido is missing, or Chrome is unavailable. Ask the "
+                        'bot owner to run `[p]pipinstall "kaleido>=1"`, ensure Chrome is installed '
+                        "on the bot host, and then run `[p]reload guildstats`.",
                     ),
                 ) from error
         else:
