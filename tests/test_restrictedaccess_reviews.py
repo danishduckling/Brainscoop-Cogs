@@ -80,6 +80,11 @@ class Requests:
         return False
 
 
+class ConfigValue(Requests):
+    async def set(self, value):
+        self.value = value
+
+
 @unittest.skipIf(discord is None, "discord.py is not installed")
 class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -724,3 +729,177 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("couldn't close", self.interaction.followup.send.await_args.args[0])
         await self.cog._resolve_thread(self.interaction, action="restore")
         self.member.remove_roles.assert_awaited_once()
+
+
+@unittest.skipIf(discord is None, "discord.py is not installed")
+class ScheduledBanTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = _load_cog()
+
+    def setUp(self):
+        self.cog = self.module.RestrictedAccess.__new__(self.module.RestrictedAccess)
+        self.cog.config = MagicMock()
+        self.config = MagicMock()
+        self.cog.config.guild.return_value = self.config
+        self.config.restricted_role_id = ConfigValue(10)
+        self.config.restricted_channel_id = ConfigValue(20)
+        self.config.next_notice_at = ConfigValue(0)
+        self.config.ban_at = ConfigValue(None)
+        self.config.ban_notice = ConfigValue(None)
+        self.config.ban_cleanup_pending = ConfigValue(False)
+        self.config.ban_exempt_role_ids = ConfigValue([])
+        self.role = MagicMock()
+        self.role.id = 10
+        self.role.mention = "<@&10>"
+        self.exempt_role = MagicMock()
+        self.exempt_role.id = 11
+        self.exempt_role.mention = "<@&11>"
+        self.guild = MagicMock()
+        self.guild.id = 1
+        self.guild.me.guild_permissions.ban_members = True
+        self.guild.get_role.side_effect = lambda role_id: {
+            10: self.role, 11: self.exempt_role
+        }.get(role_id)
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.id = 20
+        self.guild.get_channel.return_value = self.channel
+        self.warning = MagicMock()
+        self.warning.id = 30
+        self.warning.delete = AsyncMock()
+        self.channel.send = AsyncMock(return_value=self.warning)
+        self.channel.get_partial_message.return_value = self.warning
+
+    def set_members(self, members):
+        for index, member in enumerate(members):
+            member.id = index + 100
+
+        async def fetch_members(*, limit):
+            for member in members:
+                yield member
+
+        self.guild.fetch_members = fetch_members
+        self.guild.fetch_member = AsyncMock(
+            side_effect=lambda member_id: next(
+                member for member in members if member.id == member_id
+            )
+        )
+
+    def member(self, *roles):
+        member = MagicMock()
+        member.roles = list(roles)
+        member.ban = AsyncMock()
+        return member
+
+    async def test_exempt_role_command_toggles_and_displays_all_roles(self):
+        ctx = MagicMock()
+        ctx.guild = self.guild
+        ctx.interaction = None
+        ctx.send = AsyncMock()
+        await self.cog.toggle_exempt_role(ctx, self.exempt_role)
+        self.assertEqual(self.config.ban_exempt_role_ids.value, [11])
+        self.assertIn("<@&11>", ctx.send.await_args.args[0])
+        await self.cog.toggle_exempt_role(ctx)
+        self.assertIn("<@&11>", ctx.send.await_args.args[0])
+        await self.cog.toggle_exempt_role(ctx, self.exempt_role)
+        self.assertEqual(self.config.ban_exempt_role_ids.value, [])
+        self.assertIn("Exempt roles: None", ctx.send.await_args.args[0])
+
+    async def test_notice_then_ban_excludes_exempt_members_and_removes_warning(self):
+        normal = self.member(self.role)
+        exempt = self.member(self.role, self.exempt_role)
+        other = self.member(self.exempt_role)
+        self.config.ban_exempt_role_ids.value = [11]
+        self.set_members([normal, exempt, other])
+
+        before = self.module.datetime.now(self.module.timezone.utc)
+        await self.cog._process_guild_schedule(self.guild)
+        self.channel.send.assert_awaited_once()
+        self.assertIn("Request a review", self.channel.send.await_args.args[0])
+        self.assertIn("pending request does not pause", self.channel.send.await_args.args[0])
+        self.assertEqual(self.config.ban_notice.value, {"channel_id": 20, "message_id": 30})
+        self.assertGreaterEqual(
+            self.config.ban_at.value, (before + self.module.NOTICE_PERIOD).timestamp()
+        )
+        self.config.ban_at.value = 0
+
+        await self.cog._process_guild_schedule(self.guild)
+        normal.ban.assert_awaited_once_with(reason="One-week restricted access notice expired")
+        exempt.ban.assert_not_awaited()
+        other.ban.assert_not_awaited()
+        self.warning.delete.assert_awaited_once()
+        self.assertIsNone(self.config.ban_notice.value)
+        self.assertIsNone(self.config.ban_at.value)
+        self.assertGreater(
+            self.config.next_notice_at.value,
+            self.module.add_calendar_months(before, 3).timestamp() - 1,
+        )
+
+    async def test_roles_are_rechecked_before_banning(self):
+        selected = self.member(self.role)
+        refreshed = self.member(self.role, self.exempt_role)
+        self.set_members([selected])
+        self.guild.fetch_member.return_value = refreshed
+        self.guild.fetch_member.side_effect = None
+        self.config.ban_exempt_role_ids.value = [11]
+        self.config.ban_at.value = 0
+
+        await self.cog._process_guild_schedule(self.guild)
+
+        selected.ban.assert_not_awaited()
+        refreshed.ban.assert_not_awaited()
+        self.assertIsNone(self.config.ban_at.value)
+
+    async def test_warning_cleanup_failure_retries_without_repeating_bans(self):
+        member = self.member(self.role)
+        self.set_members([member])
+        self.config.ban_at.value = 0
+        self.config.ban_notice.value = {"channel_id": 20, "message_id": 30}
+        response = MagicMock(status=403, reason="Forbidden")
+        self.warning.delete.side_effect = discord.Forbidden(response, "missing access")
+
+        await self.cog._process_guild_schedule(self.guild)
+        self.assertTrue(self.config.ban_cleanup_pending.value)
+        self.assertEqual(self.config.next_notice_at.value, 0)
+        self.assertIsNotNone(self.config.ban_notice.value)
+        member.ban.assert_awaited_once()
+
+        self.warning.delete.side_effect = None
+        self.config.ban_at.value = 0
+        await self.cog._process_guild_schedule(self.guild)
+        member.ban.assert_awaited_once()
+        self.assertEqual(self.warning.delete.await_count, 2)
+        self.assertIsNone(self.config.ban_at.value)
+        self.assertFalse(self.config.ban_cleanup_pending.value)
+
+    async def test_deleted_warning_or_original_channel_is_already_clean(self):
+        self.config.ban_notice.value = {"channel_id": 99, "message_id": 30}
+        self.guild.get_channel.return_value = None
+        response = MagicMock(status=404, reason="Not Found")
+        self.guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(response, "deleted"))
+        self.assertTrue(await self.cog._delete_ban_notice(self.guild, self.config))
+        self.assertIsNone(self.config.ban_notice.value)
+
+    async def test_warning_is_removed_from_original_channel_after_channel_change(self):
+        self.config.ban_notice.value = {"channel_id": 99, "message_id": 30}
+        self.guild.get_channel.side_effect = lambda channel_id: (
+            self.channel if channel_id == 99 else None
+        )
+        self.assertTrue(await self.cog._delete_ban_notice(self.guild, self.config))
+        self.channel.get_partial_message.assert_called_once_with(30)
+        self.warning.delete.assert_awaited_once()
+
+    async def test_failed_ban_keeps_warning_and_schedule(self):
+        member = self.member(self.role)
+        response = MagicMock(status=403, reason="Forbidden")
+        member.ban.side_effect = discord.Forbidden(response, "cannot ban")
+        self.set_members([member])
+        self.config.ban_at.value = 0
+        self.config.ban_notice.value = {"channel_id": 20, "message_id": 30}
+
+        await self.cog._process_guild_schedule(self.guild)
+
+        self.warning.delete.assert_not_awaited()
+        self.assertFalse(self.config.ban_cleanup_pending.value)
+        self.assertIsNotNone(self.config.ban_notice.value)
+        self.assertGreater(self.config.ban_at.value, 0)

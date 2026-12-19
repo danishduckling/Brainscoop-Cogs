@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
+from typing import Optional
 import uuid
 
 import discord
@@ -365,6 +366,9 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             requests={},
             next_notice_at=None,
             ban_at=None,
+            ban_exempt_role_ids=[],
+            ban_notice=None,
+            ban_cleanup_pending=False,
         )
 
     async def cog_load(self):
@@ -1248,71 +1252,124 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             return
 
         ban_deadline = datetime.now(timezone.utc) + NOTICE_PERIOD
-        await channel.send(
-            f"{role.mention} **One-week notice:** If you still have the "
-            f"restricted role after <t:{int(ban_deadline.timestamp())}:F>, "
-            "your account will be banned from the server. If you believe "
-            "this is a mistake, submit an access review request using the "
-            "button pinned above.",
+        message = await channel.send(
+            f"{role.mention} **A friendly reminder:** In one week, on "
+            f"<t:{int(ban_deadline.timestamp())}:F>, accounts that still have "
+            "the restricted role may be banned from the server, unless they "
+            "have an exempt role. If you'd like to stay or think this is a "
+            "mistake, please contact our moderators by using the **Request a "
+            "review** button in the pinned instructions above. A pending "
+            "request does not pause the deadline.",
             allowed_mentions=discord.AllowedMentions(
                 users=False,
                 roles=[role],
                 everyone=False,
             ),
         )
+        await guild_config.ban_notice.set({"channel_id": channel.id, "message_id": message.id})
+        await guild_config.ban_cleanup_pending.set(False)
         await guild_config.ban_at.set(ban_deadline.timestamp())
         await guild_config.next_notice_at.set(None)
 
     async def _ban_remaining_members(self, guild, role, guild_config):
-        bot_member = guild.me
-        if bot_member is None or not bot_member.guild_permissions.ban_members:
-            LOGGER.error(
-                "Cannot run restricted-role cleanup in guild %s: missing "
-                "Ban Members permission",
-                guild.id,
-            )
-            await guild_config.ban_at.set(
-                (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
-            )
-            return
-
-        try:
-            members = [
-                member
-                async for member in guild.fetch_members(limit=None)
-                if role in member.roles
-            ]
-        except (discord.Forbidden, discord.HTTPException):
-            LOGGER.exception(
-                "Could not fetch members for restricted-role cleanup in guild %s",
-                guild.id,
-            )
-            await guild_config.ban_at.set(
-                (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
-            )
-            return
-
-        failures = []
-        for member in members:
-            try:
-                await member.ban(reason="One-week restricted access notice expired")
-            except (discord.Forbidden, discord.HTTPException):
-                failures.append(member.id)
-                LOGGER.exception(
-                    "Could not ban restricted member %s in guild %s",
-                    member.id,
+        if not await guild_config.ban_cleanup_pending():
+            bot_member = guild.me
+            if bot_member is None or not bot_member.guild_permissions.ban_members:
+                LOGGER.error(
+                    "Cannot run restricted-role cleanup in guild %s: missing "
+                    "Ban Members permission",
                     guild.id,
                 )
+                await guild_config.ban_at.set(
+                    (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
+                )
+                return
 
-        if failures:
+            try:
+                members = [
+                    member
+                    async for member in guild.fetch_members(limit=None)
+                    if role in member.roles
+                ]
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.exception(
+                    "Could not fetch members for restricted-role cleanup in guild %s",
+                    guild.id,
+                )
+                await guild_config.ban_at.set(
+                    (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
+                )
+                return
+
+            failures = []
+            for member in members:
+                try:
+                    member = await guild.fetch_member(member.id)
+                except discord.NotFound:
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    failures.append(member.id)
+                    LOGGER.exception(
+                        "Could not check restricted member %s in guild %s",
+                        member.id,
+                        guild.id,
+                    )
+                    continue
+                exempt_role_ids = set(await guild_config.ban_exempt_role_ids())
+                if role not in member.roles or any(
+                    member_role.id in exempt_role_ids for member_role in member.roles
+                ):
+                    continue
+                try:
+                    await member.ban(reason="One-week restricted access notice expired")
+                except (discord.Forbidden, discord.HTTPException):
+                    failures.append(member.id)
+                    LOGGER.exception(
+                        "Could not ban restricted member %s in guild %s",
+                        member.id,
+                        guild.id,
+                    )
+
+            if failures:
+                await guild_config.ban_at.set(
+                    (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
+                )
+                return
+
+            await guild_config.ban_cleanup_pending.set(True)
+
+        if not await self._delete_ban_notice(guild, guild_config):
             await guild_config.ban_at.set(
                 (datetime.now(timezone.utc) + BAN_RETRY_PERIOD).timestamp()
             )
             return
 
         next_notice = add_calendar_months(datetime.now(timezone.utc), THREE_MONTHS)
-        await guild_config.ban_at.set(None)
         await guild_config.next_notice_at.set(next_notice.timestamp())
+        await guild_config.ban_at.set(None)
+        await guild_config.ban_cleanup_pending.set(False)
+
+    async def _delete_ban_notice(self, guild, guild_config):
+        notice = await guild_config.ban_notice()
+        if notice is None:
+            return True
+        try:
+            channel = guild.get_channel(notice["channel_id"])
+            if channel is None:
+                channel = await guild.fetch_channel(notice["channel_id"])
+            if not isinstance(channel, discord.TextChannel):
+                LOGGER.error(
+                    "Cannot remove restricted ban notice in guild %s: channel missing", guild.id
+                )
+                return False
+            await channel.get_partial_message(notice["message_id"]).delete()
+        except discord.NotFound:
+            pass
+        except (discord.Forbidden, discord.HTTPException):
+            LOGGER.exception("Could not remove restricted ban notice in guild %s", guild.id)
+            return False
+        await guild_config.ban_notice.set(None)
+        return True
 
     @commands.hybrid_group(invoke_without_command=True)
     @commands.guild_only()
@@ -1501,6 +1558,31 @@ class RestrictedAccess(commands.Cog, name="restricted"):
         await self._send_context(
             ctx,
             f"Restricted access will use {role.mention}.",
+        )
+
+    @restricted.command(name="exemptrole")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def toggle_exempt_role(self, ctx, role: Optional[discord.Role] = None):
+        """Toggle a role's exemption from scheduled bans, or list exemptions."""
+        guild_config = self.config.guild(ctx.guild)
+        action = ""
+        async with guild_config.ban_exempt_role_ids() as role_ids:
+            if role is not None:
+                if role.id in role_ids:
+                    role_ids.remove(role.id)
+                    action = f"Removed {role.mention} from scheduled-ban exemptions.\n"
+                else:
+                    role_ids.append(role.id)
+                    action = f"Added {role.mention} to scheduled-ban exemptions.\n"
+            exemptions = []
+            for role_id in role_ids:
+                exempt_role = ctx.guild.get_role(role_id)
+                exemptions.append(
+                    exempt_role.mention if exempt_role else f"ID {role_id} (not in cache)"
+                )
+        await self._send_context(
+            ctx,
+            f"{action}Exempt roles: {', '.join(exemptions) if exemptions else 'None'}",
         )
 
     @restricted.command(name="reviewchannel")
