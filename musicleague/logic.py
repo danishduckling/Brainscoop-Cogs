@@ -1,7 +1,123 @@
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote_plus, urlencode, urlsplit
 import re
+import unicodedata
+
+
+CATALOG_DURATION_TOLERANCE_S = 2
+VIDEO_DURATION_TOLERANCE_S = 5
+MATCH_MIN_SCORE = 0.85
+MATCH_MIN_MARGIN = 0.05
+TITLE_WEIGHT = 0.5
+ARTIST_WEIGHT = 0.35
+ALBUM_WEIGHT = 0.15
+
+VERSION_PATTERNS = {
+    "live": r"\blive\b|\blive at\b|\bat [A-Za-z0-9 &.'-]+\b",
+    "acoustic": r"\bacoustic\b",
+    "remix": r"\bremix(?:ed)?\b",
+    "demo": r"\bdemo\b",
+    "instrumental": r"\binstrumental\b",
+    "karaoke": r"\bkaraoke\b",
+    "cover": r"\bcover\b",
+    "sped up": r"\bsped[\s-]*up\b",
+    "slowed": r"\bslowed(?:\s+and\s+reverb)?\b|\bslo[- ]?mo\b",
+    "reverb": r"\breverb\b",
+    "session": r"\bsessions?\b",
+    "unplugged": r"\bunplugged\b",
+    "extended": r"\bextended(?: mix| version)?\b",
+}
+
+NON_VERSION_TAG_PATTERN = re.compile(
+    r"\b(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?\b|"
+    r"\bradio edit\b|\bmono\b|\bstereo\b|\bdeluxe(?: edition)?\b|"
+    r"\bofficial(?: music)? (?:video|audio)\b|\blyrics?\b|\bvisuali[sz]er\b|"
+    r"\bedits?\b",
+    flags=re.IGNORECASE,
+)
+
+
+def parse_music_link(url):
+    text = str(url or "").strip()
+    uri_match = re.match(r"^spotify:track:([A-Za-z0-9]+)$", text, flags=re.IGNORECASE)
+    if uri_match:
+        track_id = uri_match.group(1)
+        return {
+            "url": text,
+            "normalized_url": f"https://open.spotify.com/track/{track_id}",
+            "platform": "spotify",
+            "source_id": track_id,
+            "error": None,
+        }
+
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return {"error": "That music link is malformed."}
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() not in {"http", "https"} or not host:
+        return {"error": "Enter a full HTTP or HTTPS Spotify or YouTube track link."}
+    host = host[4:] if host.startswith("www.") else host
+    path = parsed.path.rstrip("/") or "/"
+
+    if host == "spotify.link":
+        return {
+            "url": text,
+            "platform": "spotify_short",
+            "source_id": None,
+            "normalized_url": text,
+            "error": None,
+        }
+
+    if host in {"open.spotify.com", "spotify.com"}:
+        track_match = re.match(r"/(?:intl-[^/]+/)?track/([A-Za-z0-9]+)", path)
+        if track_match:
+            track_id = track_match.group(1)
+            return {
+                "url": text,
+                "normalized_url": f"https://open.spotify.com/track/{track_id}",
+                "platform": "spotify",
+                "source_id": track_id,
+                "error": None,
+            }
+        if re.match(r"/(?:intl-[^/]+/)?(?:album|playlist|artist)/", path):
+            return {
+                "error": "That is a Spotify album, playlist, or artist link. "
+                "Please submit a single track link."
+            }
+        return {"error": "Please submit a Spotify track link, not a profile or page."}
+
+    if host in {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}:
+        query = parse_qs(parsed.query)
+        video_id = None
+        if host == "youtu.be":
+            video_id = path.strip("/").split("/")[0]
+        elif path.startswith("/watch"):
+            video_id = query.get("v", [None])[0]
+        else:
+            match = re.match(r"/(?:shorts|live|embed)/([^/?]+)", path)
+            video_id = match.group(1) if match else None
+        if video_id and re.fullmatch(r"[\w-]{6,20}", video_id):
+            return {
+                "url": text,
+                "normalized_url": f"https://music.youtube.com/watch?v={video_id}",
+                "platform": "youtube",
+                "source_id": video_id,
+                "error": None,
+            }
+        if path.startswith(("/playlist", "/channel/", "/user/", "/@")) or query.get(
+            "list"
+        ):
+            return {
+                "error": "That is a YouTube playlist or channel link. "
+                "Please submit a single track link."
+            }
+        return {"error": "Please submit a YouTube video or YouTube Music track link."}
+
+    return {
+        "error": "This resolver currently supports Spotify and YouTube track links."
+    }
 
 
 def normalize_music_url(url):
@@ -128,6 +244,236 @@ def normalize_track_title(title, artist=None):
     return words
 
 
+def normalize_comparison_text(value):
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = "".join(
+        character
+        for character in unicodedata.normalize("NFKD", text)
+        if not unicodedata.combining(character)
+    )
+    return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", text)).strip()
+
+
+def extract_version_flags(*values):
+    text = " ".join(str(value or "") for value in values)
+    return {
+        flag
+        for flag, pattern in VERSION_PATTERNS.items()
+        if re.search(pattern, text, flags=re.IGNORECASE)
+    }
+
+
+def normalize_track_parts(title, artists=None, album=None):
+    raw_title = unicodedata.normalize("NFKC", str(title or "")).strip()
+    version_flags = extract_version_flags(raw_title, album)
+    artist_values = []
+    if isinstance(artists, str):
+        artist_values = [artists]
+    elif artists:
+        artist_values = [str(artist) for artist in artists if artist]
+
+    featuring = re.search(
+        r"\b(?:feat(?:uring)?|ft|with)\.?\s+(.+?)(?=$|[\])])",
+        raw_title,
+        flags=re.IGNORECASE,
+    )
+    if featuring:
+        featured_names = re.split(
+            r"\s*(?:,|&| and )\s*", featuring.group(1), flags=re.IGNORECASE
+        )
+        artist_values.extend(name.strip(" ()[]") for name in featured_names if name.strip())
+        raw_title = (raw_title[: featuring.start()] + raw_title[featuring.end() :]).strip()
+        raw_title = re.sub(r"\s*[\[(]\s*[\])]\s*", " ", raw_title).strip()
+
+    base_title = re.sub(
+        r"\s*[\[(][^)\]]*[\])", " ", raw_title, flags=re.UNICODE
+    )
+    base_title = re.sub(
+        r"\s*[-–—|:]\s*(?:"
+        + "|".join(
+            pattern
+            for pattern in (
+                r".*\b(?:live|acoustic|remix(?:ed)?|demo|instrumental|karaoke|cover|"
+                r"sped[\s-]*up|slowed|reverb|session|unplugged|extended)\b.*",
+                NON_VERSION_TAG_PATTERN.pattern,
+            )
+        )
+        + r")\s*$",
+        "",
+        base_title,
+        flags=re.IGNORECASE,
+    )
+    base_title = NON_VERSION_TAG_PATTERN.sub(" ", base_title)
+    normalized_title = normalize_comparison_text(base_title)
+
+    normalized_artists = []
+    for artist in artist_values:
+        for part in re.split(
+            r"\s*(?:,|&| feat(?:uring)?\.?| ft\.?| with | and )\s*",
+            str(artist).replace(" - Topic", ""),
+            flags=re.IGNORECASE,
+        ):
+            normalized = normalize_comparison_text(part)
+            if normalized and normalized not in normalized_artists:
+                normalized_artists.append(normalized)
+    if not normalized_artists:
+        normalized_artists = [""]
+    normalized_album = normalize_comparison_text(
+        NON_VERSION_TAG_PATTERN.sub(" ", str(album or ""))
+    )
+    return {
+        "base_title": normalized_title,
+        "artists": artist_values,
+        "normalized_artists": normalized_artists,
+        "primary_artist": normalized_artists[0],
+        "album_normalized": normalized_album,
+        "version_flags": version_flags,
+        "base_key": "{}|{}".format(normalized_title, normalized_artists[0]),
+    }
+
+
+def _text_similarity(first, second):
+    first = normalize_comparison_text(first)
+    second = normalize_comparison_text(second)
+    if not first or not second:
+        return 0.0
+    if first == second:
+        return 1.0
+    return SequenceMatcher(None, first, second).ratio()
+
+
+def score_track_match(source, candidate, source_video_type=None, candidate_video_type=None):
+    source_parts = normalize_track_parts(
+        source.get("title"),
+        source.get("artists") or source.get("artist"),
+        source.get("album"),
+    )
+    candidate_parts = normalize_track_parts(
+        candidate.get("title"),
+        candidate.get("artists") or candidate.get("artist"),
+        candidate.get("album"),
+    )
+    if source_parts["version_flags"] != candidate_parts["version_flags"]:
+        return None
+
+    video_types = {
+        source_video_type,
+        candidate_video_type,
+        source.get("video_type"),
+        candidate.get("video_type"),
+        source.get("source_video_type"),
+        candidate.get("source_video_type"),
+    }
+    has_non_atv = bool(
+        video_types
+        & {"MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "OMV", "UGC"}
+    )
+    tolerance = VIDEO_DURATION_TOLERANCE_S if has_non_atv else CATALOG_DURATION_TOLERANCE_S
+    source_duration = source.get("duration_s")
+    candidate_duration = candidate.get("duration_s")
+    if source_duration is None or candidate_duration is None:
+        return None
+    if abs(float(source_duration) - float(candidate_duration)) > tolerance:
+        return None
+
+    title_similarity = _text_similarity(
+        source_parts["base_title"], candidate_parts["base_title"]
+    )
+    source_artists = set(source_parts["normalized_artists"])
+    candidate_artists = set(candidate_parts["normalized_artists"])
+    artist_union = source_artists | candidate_artists
+    artist_overlap = (
+        len(source_artists & candidate_artists) / len(artist_union)
+        if artist_union
+        else 0.0
+    )
+    weighted_sum = TITLE_WEIGHT * title_similarity + ARTIST_WEIGHT * artist_overlap
+    available_weight = TITLE_WEIGHT + ARTIST_WEIGHT
+    album_similarity = 0.0
+    if source_parts["album_normalized"] and candidate_parts["album_normalized"]:
+        album_similarity = _text_similarity(
+            source_parts["album_normalized"],
+            candidate_parts["album_normalized"],
+        )
+        weighted_sum += ALBUM_WEIGHT * album_similarity
+        available_weight += ALBUM_WEIGHT
+    return weighted_sum / available_weight
+
+
+def select_best_track_match(source, candidates):
+    scored = []
+    for candidate in candidates:
+        score = score_track_match(source, candidate)
+        if score is not None:
+            scored.append((score, candidate))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored or scored[0][0] < MATCH_MIN_SCORE:
+        return None
+    runner_up = scored[1][0] if len(scored) > 1 else 0.0
+    if scored[0][0] - runner_up < MATCH_MIN_MARGIN:
+        return None
+    return scored[0][1], scored[0][0]
+
+
+def classify_duplicate_submission(identity, existing_identity):
+    identity = identity or {}
+    existing_identity = existing_identity or {}
+    if identity.get("spotify_id") and identity.get("spotify_id") == existing_identity.get(
+        "spotify_id"
+    ):
+        return "exact", "same track"
+    current_videos = set(identity.get("ytm_video_ids") or [])
+    existing_videos = set(existing_identity.get("ytm_video_ids") or [])
+    if current_videos & existing_videos:
+        return "exact", "same track"
+    if identity.get("isrc") and identity.get("isrc") == existing_identity.get("isrc"):
+        return "exact", "same track"
+
+    current_parts = normalize_track_parts(
+        identity.get("title"), identity.get("artists"), identity.get("album")
+    )
+    existing_parts = normalize_track_parts(
+        existing_identity.get("title"),
+        existing_identity.get("artists"),
+        existing_identity.get("album"),
+    )
+    try:
+        identities_are_resolved = (
+            float(identity.get("confidence", 1.0)) >= 0.4
+            and float(existing_identity.get("confidence", 1.0)) >= 0.4
+        )
+    except (TypeError, ValueError):
+        identities_are_resolved = False
+    if (
+        identities_are_resolved
+        and current_parts["base_key"]
+        and current_parts["base_key"] != "|"
+        and current_parts["primary_artist"]
+        and existing_parts["primary_artist"]
+        and current_parts["base_key"] == existing_parts["base_key"]
+    ):
+        return "same_work", "different version of the same song"
+    return None
+
+
+def spotify_search_url(title, artists):
+    query = " ".join(
+        part
+        for part in ([artists[0] if artists else None, title])
+        if part
+    )
+    return "https://open.spotify.com/search/{}".format(quote_plus(query))
+
+
+def youtube_music_search_url(title, artists):
+    query = " ".join(
+        part
+        for part in ([artists[0] if artists else None, title])
+        if part
+    )
+    return "https://music.youtube.com/search?{}".format(urlencode({"q": query}))
+
+
 def _similar_track_titles(
     first_title,
     second_title,
@@ -137,6 +483,10 @@ def _similar_track_titles(
     first = normalize_track_title(first_title, first_artist)
     second = normalize_track_title(second_title, second_artist)
     if not first or not second:
+        return False
+    first_artist_key = normalize_comparison_text(first_artist)
+    second_artist_key = normalize_comparison_text(second_artist)
+    if first_artist_key and second_artist_key and first_artist_key != second_artist_key:
         return False
     if first == second:
         return True
@@ -148,184 +498,33 @@ def _similar_track_titles(
     return ratio >= 0.9 and overlap >= 0.7
 
 
-def sanitize_resolver_url(url):
-    parsed = urlsplit(url)
-    sensitive_keys = {
-        "access_token",
-        "api_key",
-        "auth",
-        "authorization",
-        "key",
-        "password",
-        "secret",
-        "session",
-        "share_token",
-        "sig",
-        "signature",
-        "token",
-    }
-    query = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in sensitive_keys
-        and not key.lower().endswith(("_token", "_secret"))
-    ]
-    return urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query), "")
-    )
-
-
-def _canonical_platform_track_url(url, platform):
-    if not isinstance(url, str):
-        return None
-    try:
-        parsed = urlsplit(url)
-        hostname = (parsed.hostname or "").lower()
-        normalized, identity = normalize_music_url(url)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() != "https" or not hostname or not identity:
-        return None
-    if platform == "spotify" and identity.startswith("spotify:"):
-        if hostname == "spotify.com" or hostname.endswith(".spotify.com"):
-            return normalized
-    if (
-        platform == "youtubeMusic"
-        and identity.startswith("youtube:")
-        and hostname == "music.youtube.com"
-    ):
-        return normalized
-    return None
-
-
-def get_songlink_metadata(payload, source_url):
-    if not isinstance(payload, dict) or not isinstance(source_url, str):
-        return {}
-
-    entity_id = payload.get("entityUniqueId")
-    if not isinstance(entity_id, str):
-        return {}
-    entities = payload.get("entitiesByUniqueId")
-    if not isinstance(entities, dict):
-        entities = {}
-    entity = entities.get(entity_id)
-    if not isinstance(entity, dict) or entity.get("type") != "song":
-        return {}
-
-    links_by_platform = payload.get("linksByPlatform")
-    if not isinstance(links_by_platform, dict):
-        links_by_platform = {}
-
-    try:
-        _, source_identity = normalize_music_url(source_url)
-    except (TypeError, ValueError):
-        return {}
-    if not source_identity:
-        return {}
-
-    source_is_resolved = False
-    for entry in links_by_platform.values():
-        if not isinstance(entry, dict) or entry.get("entityUniqueId") != entity_id:
-            continue
-        url = entry.get("url")
-        if not isinstance(url, str):
-            continue
-        try:
-            parsed = urlsplit(url)
-            _, linked_identity = normalize_music_url(url)
-        except ValueError:
-            continue
-        if (
-            parsed.scheme.lower() == "https"
-            and parsed.hostname
-            and linked_identity == source_identity
-        ):
-            source_is_resolved = True
-            break
-    if not source_is_resolved:
-        return {}
-
-    def platform_url(platform):
-        entry = links_by_platform.get(platform)
-        if not isinstance(entry, dict):
-            return None
-        linked_entity_id = entry.get("entityUniqueId")
-        linked_entity = entities.get(linked_entity_id)
-        if not isinstance(linked_entity, dict) or linked_entity.get("type") != "song":
-            return None
-        url = entry.get("url")
-        if not isinstance(url, str):
-            return None
-        if len(url) > 2048:
-            return None
-        return _canonical_platform_track_url(url, platform)
-
-    result = {
-        "title": entity.get("title"),
-        "artist": entity.get("artistName"),
-        "album": entity.get("albumName"),
-        "artwork_url": entity.get("thumbnailUrl"),
-        "spotify_url": platform_url("spotify"),
-        "youtube_music_url": platform_url("youtubeMusic"),
-    }
-    return {key: value for key, value in result.items() if value}
-
-
 def get_playlist_links(song):
-    original_url = song.get("original_url") or song.get("url")
-    normalized_url = song.get("normalized_url") or song.get("url") or original_url
-    try:
-        _, original_identity = normalize_music_url(original_url or "")
-    except ValueError:
-        original_identity = None
-    platform = song.get("platform")
-    if original_identity and original_identity.startswith("spotify:"):
-        platform = "spotify"
-    elif original_identity and original_identity.startswith("youtube:"):
-        platform = "youtube"
-
-    spotify_url = song.get("spotify_url")
-    youtube_music_url = song.get("youtube_music_url")
-    candidates = []
-    if platform == "spotify":
-        spotify_url = (
-            normalized_url
-            if original_identity and original_identity.startswith("spotify:")
-            else original_url
-        )
-        candidates.extend(
+    identity = song.get("track_identity") or song
+    spotify_url = identity.get("spotify_url")
+    youtube_music_url = identity.get("ytm_url") or identity.get("youtube_music_url")
+    candidates = (
+        (
             (
-                ("Listen on Spotify", spotify_url),
-                ("Listen on YouTube Music", youtube_music_url),
-            )
-        )
-    elif platform == "youtube":
-        youtube_music_url = normalized_url if original_identity and original_identity.startswith("youtube:") else youtube_music_url
-        candidates.extend(
+                "Search on Spotify"
+                if identity.get("spotify_link_kind") == "search"
+                else "Listen on Spotify"
+            ),
+            spotify_url,
+        ),
+        (
             (
-                ("Listen on YouTube Music", youtube_music_url),
-                ("Listen on Spotify", spotify_url),
-            )
-        )
-    else:
-        candidates.extend(
-            (
-                ("Listen on Spotify", spotify_url),
-                ("Listen on YouTube Music", youtube_music_url),
-                ("Listen on source", original_url),
-            )
-        )
+                "Search on YouTube Music"
+                if identity.get("ytm_link_kind") == "search"
+                else "Listen on YouTube Music"
+            ),
+            youtube_music_url,
+        ),
+    )
 
     links = []
     seen_urls = set()
     for label, url in candidates:
         if not isinstance(url, str) or any(character.isspace() for character in url):
-            continue
-        if label == "Listen on Spotify":
-            url = _canonical_platform_track_url(url, "spotify")
-        elif label == "Listen on YouTube Music":
-            url = _canonical_platform_track_url(url, "youtubeMusic")
-        if not url:
             continue
         try:
             parsed = urlsplit(url)
@@ -333,6 +532,14 @@ def get_playlist_links(song):
         except ValueError:
             continue
         if parsed.scheme.lower() != "https" or not hostname:
+            continue
+        is_spotify = hostname == "open.spotify.com" or hostname.endswith(
+            ".open.spotify.com"
+        )
+        is_youtube_music = hostname == "music.youtube.com"
+        if "Spotify" in label and not is_spotify:
+            continue
+        if "YouTube Music" in label and not is_youtube_music:
             continue
         display_url = url.replace("(", "%28").replace(")", "%29")
         if len(display_url) > 700:
@@ -353,6 +560,13 @@ def is_duplicate_submission(
     artist=None,
 ):
     for song in submissions:
+        classified = (
+            classify_duplicate_submission(identity, song.get("track_identity") or {})
+            if isinstance(identity, dict)
+            else None
+        )
+        if classified:
+            return True
         if identity and song.get("identity") == identity:
             return True
         if normalized_url and song.get("normalized_url") == normalized_url:

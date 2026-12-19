@@ -3,17 +3,21 @@ from datetime import date
 
 from musicleague.logic import (
     cast_vote,
+    classify_duplicate_submission,
+    extract_version_flags,
     get_playlist_links,
     get_prompt_target_week,
     get_round_scores,
     get_round_winners,
-    get_songlink_metadata,
     get_week_start_and_phase,
     is_duplicate_submission,
     normalize_music_url,
+    normalize_track_parts,
     normalize_track_identity,
+    parse_music_link,
     remove_vote,
-    sanitize_resolver_url,
+    score_track_match,
+    select_best_track_match,
 )
 
 
@@ -61,6 +65,16 @@ class URLNormalizationTests(unittest.TestCase):
         self.assertEqual(normalized, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")
         self.assertEqual(identity, "spotify:4uLU6hMCjMI75M1A2tKUQC")
 
+    def test_parse_music_link_supports_uris_and_rejects_non_tracks(self):
+        parsed = parse_music_link("spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        self.assertEqual(parsed["source_id"], "4uLU6hMCjMI75M1A2tKUQC")
+        self.assertIn("Please submit a single track", parse_music_link(
+            "https://open.spotify.com/album/abc"
+        )["error"])
+        self.assertIn("playlist or channel", parse_music_link(
+            "https://www.youtube.com/playlist?list=abc"
+        )["error"])
+
     def test_track_identity_preserves_artist_and_album_context(self):
         identity = normalize_track_identity(
             "Song",
@@ -97,6 +111,7 @@ class URLNormalizationTests(unittest.TestCase):
             "platform": "spotify",
             "original_url": "https://open.spotify.com/track/abc123?si=tracking",
             "normalized_url": "https://open.spotify.com/track/abc123",
+            "spotify_url": "https://open.spotify.com/track/abc123",
         }
         youtube_song = {
             "platform": "youtube",
@@ -119,6 +134,7 @@ class URLNormalizationTests(unittest.TestCase):
             "platform": "spotify",
             "original_url": "https://open.spotify.com/track/abc123",
             "normalized_url": "https://open.spotify.com/track/abc123",
+            "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "https://music.youtube.com/watch?v=video123",
         }
         youtube_song = {
@@ -126,6 +142,7 @@ class URLNormalizationTests(unittest.TestCase):
             "original_url": "https://youtu.be/video123",
             "normalized_url": "https://music.youtube.com/watch?v=video123",
             "spotify_url": "https://open.spotify.com/track/abc123",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
         }
 
         self.assertEqual(
@@ -138,25 +155,32 @@ class URLNormalizationTests(unittest.TestCase):
         self.assertEqual(
             get_playlist_links(youtube_song),
             [
-                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
                 ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
+                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
             ],
         )
 
-    def test_native_platform_links_omit_original_and_search_fallbacks(self):
+    def test_native_platform_links_keep_search_fallbacks(self):
         song = {
             "title": "Never Gonna Give You Up",
             "artist": "Rick Astley",
             "platform": "youtube",
             "original_url": "https://youtu.be/video123",
             "normalized_url": "https://music.youtube.com/watch?v=video123",
-            "spotify_search_url": "https://open.spotify.com/search/Never+Gonna+Give+You+Up+Rick+Astley",
-            "youtube_music_search_url": "https://music.youtube.com/search?q=Never+Gonna+Give+You+Up+Rick+Astley",
+            "spotify_url": "https://open.spotify.com/search/Never+Gonna+Give+You+Up+Rick+Astley",
+            "spotify_link_kind": "search",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
         }
 
         self.assertEqual(
             get_playlist_links(song),
-            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123")],
+            [
+                (
+                    "Search on Spotify",
+                    "https://open.spotify.com/search/Never+Gonna+Give+You+Up+Rick+Astley",
+                ),
+                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
+            ],
         )
 
     def test_non_native_original_is_kept_and_invalid_provider_links_are_omitted(self):
@@ -169,7 +193,6 @@ class URLNormalizationTests(unittest.TestCase):
             get_playlist_links(song),
             [
                 ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
-                ("Listen on source", "https://soundcloud.com/artist/song"),
             ],
         )
 
@@ -183,85 +206,17 @@ class URLNormalizationTests(unittest.TestCase):
             get_playlist_links(song),
             [
                 ("Listen on Spotify", "https://open.spotify.com/track/abc123"),
-                ("Listen on source", "https://soundcloud.com/artist/song"),
             ],
         )
 
-    def test_songlink_metadata_requires_source_match_and_song_entities(self):
-        payload = {
-            "entityUniqueId": "SPOTIFY_SONG::track123",
-            "entitiesByUniqueId": {
-                "SPOTIFY_SONG::track123": {
-                    "type": "song",
-                    "title": "Track",
-                    "artistName": "Artist",
-                    "albumName": "Album",
-                    "thumbnailUrl": "https://i.scdn.co/image/art",
-                },
-                "YOUTUBE_MUSIC_SONG::music123": {"type": "song"},
-            },
-            "linksByPlatform": {
-                "spotify": {
-                    "url": "https://open.spotify.com/track/track123",
-                    "entityUniqueId": "SPOTIFY_SONG::track123",
-                },
-                "youtubeMusic": {
-                    "url": "https://music.youtube.com/watch?v=music123",
-                    "entityUniqueId": "YOUTUBE_MUSIC_SONG::music123",
-                },
-                "youtube": {
-                    "url": "https://www.youtube.com/watch?v=video123",
-                    "entityUniqueId": "SPOTIFY_SONG::track123",
-                },
-                "appleMusic": {"url": "javascript:alert(1)"},
-            },
-        }
-
-        self.assertEqual(
-            get_songlink_metadata(
-                payload,
-                "https://open.spotify.com/track/track123",
-            ),
-            {
-                "title": "Track",
-                "artist": "Artist",
-                "album": "Album",
-                "artwork_url": "https://i.scdn.co/image/art",
-                "spotify_url": "https://open.spotify.com/track/track123",
-                "youtube_music_url": "https://music.youtube.com/watch?v=music123",
-            },
-        )
-
-    def test_songlink_metadata_rejects_source_mismatch(self):
-        payload = {
-            "entityUniqueId": "SPOTIFY_SONG::track123",
-            "entitiesByUniqueId": {
-                "SPOTIFY_SONG::track123": {"type": "song", "title": "Track"},
-            },
-            "linksByPlatform": {
-                "spotify": {
-                    "url": "https://open.spotify.com/track/anothertrack",
-                    "entityUniqueId": "SPOTIFY_SONG::track123",
-                },
-            },
-        }
-
-        self.assertEqual(
-            get_songlink_metadata(
-                payload,
-                "https://open.spotify.com/track/track123",
-            ),
-            {},
-        )
-
-    def test_variant_and_other_performer_titles_are_duplicates(self):
+    def test_same_title_by_other_primary_performer_is_not_duplicate(self):
         submissions = [
             {
                 "title": "Midnight Song (Live at Wembley)",
                 "artist": "The Original Artist",
             }
         ]
-        self.assertTrue(
+        self.assertFalse(
             is_duplicate_submission(
                 submissions,
                 title="Midnight Song - Remastered 2011",
@@ -279,13 +234,162 @@ class URLNormalizationTests(unittest.TestCase):
             )
         )
 
-    def test_resolver_url_drops_credentials_from_query_strings(self):
+    def test_search_links_are_always_visible_and_marked(self):
+        song = {
+            "track_identity": {
+                "spotify_url": "https://open.spotify.com/search/Rick+Astley",
+                "spotify_link_kind": "search",
+                "ytm_url": "https://music.youtube.com/watch?v=abc123",
+                "ytm_link_kind": "direct",
+            }
+        }
         self.assertEqual(
-            sanitize_resolver_url(
-                "https://soundcloud.com/artist/track?token=private&si=tracking"
-            ),
-            "https://soundcloud.com/artist/track?si=tracking",
+            get_playlist_links(song),
+            [
+                ("Search on Spotify", "https://open.spotify.com/search/Rick+Astley"),
+                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=abc123"),
+            ],
         )
+
+
+class TrackResolverLogicTests(unittest.TestCase):
+    def test_normalization_extracts_versions_and_moves_featured_artists(self):
+        parts = normalize_track_parts(
+            "Désolé (feat. Fatoumata Diawara) - Live at Glastonbury",
+            ["Gorillaz"],
+            "Song Machine, Season One (Live)",
+        )
+        self.assertEqual(parts["base_title"], "desole")
+        self.assertEqual(parts["primary_artist"], "gorillaz")
+        self.assertIn("fatoumata diawara", parts["normalized_artists"])
+        self.assertEqual(parts["version_flags"], {"live"})
+        self.assertEqual(
+            extract_version_flags("Song (Unplugged)"),
+            {"unplugged"},
+        )
+
+    def test_non_latin_titles_and_accents_are_preserved_in_keys_consistently(self):
+        accented = normalize_track_parts("Café Déjà Vu", ["Beyoncé"])
+        plain = normalize_track_parts("Cafe Deja Vu", ["Beyonce"])
+        self.assertEqual(accented["base_key"], plain["base_key"])
+        self.assertEqual(
+            normalize_track_parts("星のかがやき", ["Aimer"])["base_title"],
+            "星のかがやき",
+        )
+
+    def test_remaster_is_same_recording_family_not_a_version_flag(self):
+        original = normalize_track_parts("Dreams", ["Fleetwood Mac"])
+        remaster = normalize_track_parts(
+            "Dreams - 2004 Remastered (Deluxe Edition)", ["Fleetwood Mac"]
+        )
+        self.assertEqual(original["base_key"], remaster["base_key"])
+        self.assertEqual(extract_version_flags("Dreams - 2004 Remaster"), set())
+
+    def test_live_and_studio_tracks_fail_the_match_hard_gate(self):
+        studio = {
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+            "album": "Album",
+            "duration_s": 200,
+        }
+        live = dict(studio, title="Midnight Song (Live)", duration_s=205)
+        self.assertIsNone(score_track_match(studio, live))
+
+    def test_catalog_duration_and_video_duration_tolerances_are_distinct(self):
+        source = {
+            "title": "Song",
+            "artists": ["Artist"],
+            "duration_s": 180,
+        }
+        close = dict(source, duration_s=182)
+        farther = dict(source, duration_s=184)
+        self.assertGreaterEqual(score_track_match(source, close), 0.85)
+        self.assertIsNone(score_track_match(source, farther))
+        self.assertGreaterEqual(
+            score_track_match(
+                source,
+                farther,
+                source_video_type="MUSIC_VIDEO_TYPE_UGC",
+            ),
+            0.85,
+        )
+
+    def test_match_requires_threshold_and_runner_up_margin(self):
+        source = {
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+            "album": "Album",
+            "duration_s": 200,
+        }
+        exact = dict(source, video_id="exact")
+        close = dict(source, title="Midnight", video_id="close")
+        self.assertEqual(
+            select_best_track_match(source, [close, exact]),
+            (exact, 1.0),
+        )
+        ambiguous = [dict(exact), dict(exact, video_id="other")]
+        self.assertIsNone(select_best_track_match(source, ambiguous))
+
+    def test_featured_artist_variants_match_as_normalized_metadata(self):
+        source = {
+            "title": "Désolé (feat. Fatoumata Diawara)",
+            "artists": ["Gorillaz"],
+            "duration_s": 236,
+        }
+        candidate = {
+            "title": "Désolé",
+            "artists": ["Gorillaz", "Fatoumata Diawara"],
+            "duration_s": 236,
+        }
+        self.assertGreaterEqual(score_track_match(source, candidate), 0.85)
+
+    def test_duplicate_classification_separates_exact_and_same_work(self):
+        existing = {
+            "spotify_id": "spotify-1",
+            "ytm_video_ids": ["youtube-1"],
+            "isrc": "ISRC1",
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+        }
+        exact = dict(existing)
+        exact["title"] = "Different display title"
+        self.assertEqual(
+            classify_duplicate_submission(exact, existing),
+            ("exact", "same track"),
+        )
+        same_work = dict(existing)
+        same_work.update(
+            spotify_id="spotify-2",
+            ytm_video_ids=["youtube-2"],
+            isrc="ISRC2",
+            title="Midnight Song (Acoustic)",
+        )
+        self.assertEqual(
+            classify_duplicate_submission(same_work, existing),
+            ("same_work", "different version of the same song"),
+        )
+
+    def test_cover_by_different_primary_artist_is_not_same_work(self):
+        identity = {
+            "title": "Midnight Song",
+            "artists": ["Cover Artist"],
+        }
+        existing = {
+            "title": "Midnight Song",
+            "artists": ["Original Artist"],
+        }
+        self.assertIsNone(classify_duplicate_submission(identity, existing))
+
+    def test_unresolved_fallback_identities_are_not_duplicates(self):
+        first = {
+            "spotify_id": None,
+            "ytm_video_ids": [],
+            "title": "Spotify track",
+            "artists": [],
+            "confidence": 0.25,
+        }
+        second = dict(first)
+        self.assertIsNone(classify_duplicate_submission(first, second))
 
 
 class VotingTests(unittest.TestCase):

@@ -103,19 +103,28 @@ submission deadline. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
 next step easy to spot.
 
-Song.link cross-platform resolution requires an API key for the live API. A
-server admin can run `/musicleague songlinkkey` and enter an allowlisted
-Song.link API key in the private form. Use `/musicleague songlinkkeyclear` to
-remove it. The key is stored in that server's Red configuration and is not
-echoed in the response or logged. Cross-platform links are shown only when
-Song.link positively resolves
-the submitted track to the other platform. Spotify submissions show Spotify
-first; YouTube and YouTube Music submissions are normalized to a YouTube Music
-link. No search links are generated, and native Spotify/YouTube submissions do
-not receive a redundant "Original" link. Other music platforms retain their
-original link.
-Similar track titles, including common live, studio, acoustic, remaster, remix,
-and cover variants, are rejected as duplicates even when the performer differs.
+Music League track resolution is keyless: Spotify embed metadata identifies
+Spotify tracks, `ytmusicapi` identifies YouTube Music songs and audio tracks,
+MusicBrainz may provide a direct Spotify track for a YouTube submission, and
+Deezer enriches a verified match with an ISRC. The resolver never requires an
+account or API key. Every accepted Spotify or YouTube submission shows both a
+Spotify and a YouTube Music link. If a direct counterpart cannot be verified,
+the fallback is a clearly marked search link, and resolution failure never
+blocks the submission. Direct identities are cached persistently; search
+fallbacks are retried after 24 hours and unresolved metadata after one hour.
+
+Exact duplicate identities (Spotify ID, YouTube Music video ID, or ISRC) are
+always blocked. Admins can scope duplicate checks to the `round` or `league`
+with `/musicleague duplicatescope` and choose `block`, `warn`, or `off` for
+different versions with `/musicleague sameworkpolicy`; the defaults are
+`league` and `block`. Version-aware matching recognizes live, acoustic, remix,
+demo, instrumental, karaoke, cover, sped/slowed, reverb, session, unplugged,
+extended, and venue-specific live variants. Remasters and radio edits retain
+the same base-song identity without enabling duplicates by a different primary
+artist. Admins can inspect or repair entries with `/musicleague identity`,
+`/musicleague forceresolve`, `/musicleague manuallinks`, and
+`/musicleague forceaccept`. Players can validate and upgrade a search-kind
+Spotify link with `/musicleague upgradelink spotify_url:<url>`.
 
 ## Cogs
 
@@ -169,7 +178,7 @@ does not pause the ban deadline.
 | --- | --- | --- |
 | `utilitycommands` | Implemented | Modular collection of simple community commands. `/say` and `[p]say` send bot-authored text and attachments. Bot owners can manage a persistent playing, listening, watching, competing, or streaming presence with the `/botstatus` subcommands. Commands are split into focused mixins so more features can be added independently. |
 | `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the restricted role unless they have an exempt role. Requires Manage Roles, Pin Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
-| `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
+| `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission metadata and cross-platform identities are resolved with keyless providers and persisted for duplicate detection. Every Spotify/YouTube submission includes Spotify and YouTube Music links, using explicit search fallbacks when direct resolution is uncertain. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, duplicate rules, and notification role; they can inspect, force-resolve, manually repair, or override submissions. Playlists use privacy-preserving Components V2 messages, automatically published at voting open. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Based on [TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog), with local configurable ban logging and a retained license file. |
 | `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats at `01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da`](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. It uses a restrained slate dashboard theme, supersampled SVG icons, smoothed activity charts, and 30-day community-pulse metrics alongside labeled refresh/chart/close controls. The separate `AAA3A_utils` cog repository is not required. |
 | `cmdlog` | Fork | Unmodified package from [Vexed01/Vex-Cogs at `87e0a81b15b8103fc59e29153b8970f5bb1579cb`](https://github.com/Vexed01/Vex-Cogs/tree/87e0a81b15b8103fc59e29153b8970f5bb1579cb/cmdlog). CmdLog and its bundled utilities retain their GPL-3.0 license in `cmdlog/LICENSE.txt`. |

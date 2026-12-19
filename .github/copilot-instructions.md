@@ -79,8 +79,8 @@ their sources. Preserve those credits and licenses when changing them.
   supported and runs a 15-minute scheduler. Interactive playlists require
   discord.py 2.6.0+ Components V2 and dynamic item APIs; unavailable support
   is logged and playlists do not fall back to non-interactive embeds. Other
-  branded messages can fall back to embeds. See `README.md` for Song.link configuration and
-  conservative cross-platform link resolution rules.
+  branded messages can fall back to embeds. See `README.md` for keyless
+  cross-platform resolution, search-fallback, duplicate-policy, and cache behavior.
 - Restricted Access persists notice and ban deadlines in guild configuration,
   restores pending review views on load, and checks its schedule every ten
   minutes. Calendar-month arithmetic clamps invalid month-end dates; failed

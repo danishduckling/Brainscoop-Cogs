@@ -2,10 +2,9 @@ import asyncio
 import json
 import math
 import os
-import time
 from datetime import date, datetime, timedelta
 from io import BytesIO
-from typing import Dict, Optional
+from typing import Optional
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -18,18 +17,19 @@ from redbot.core import Config, commands
 from .image_renderer import MusicLeagueRenderer
 
 from .logic import (
+    MATCH_MIN_SCORE,
     cast_vote,
+    classify_duplicate_submission,
     get_prompt_target_week,
     get_playlist_links,
     get_round_scores,
     get_round_winners,
-    get_songlink_metadata,
     get_week_start_and_phase,
-    is_duplicate_submission,
-    normalize_music_url,
+    parse_music_link,
     remove_vote,
-    sanitize_resolver_url,
+    score_track_match,
 )
+from .resolver import TrackResolver, identity_indexes
 
 LOGGER = getLogger("red.brainscoop-cogs.musicleague")
 
@@ -353,81 +353,6 @@ if hasattr(discord.ui, "DynamicItem"):
             )
 
 
-class SonglinkApiKeyModal(discord.ui.Modal):
-    """Privately collect the server's Song.link API key."""
-
-    def __init__(self, cog, guild_id):
-        super().__init__(title="Configure Song.link API key", timeout=300)
-        self.cog = cog
-        self.guild_id = guild_id
-        self.api_key_input = discord.ui.TextInput(
-            label="Song.link API key",
-            placeholder="Paste the allowlisted API key",
-            required=True,
-            max_length=256,
-        )
-        self.add_item(self.api_key_input)
-
-    async def on_submit(self, interaction):
-        guild = interaction.guild
-        if guild is None or guild.id != self.guild_id:
-            await self.cog._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "🔒 Configuration form expired",
-                    "This form is no longer valid for this server.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-
-        permissions = getattr(interaction.user, "guild_permissions", None)
-        is_owner = await self.cog.bot.is_owner(interaction.user)
-        can_manage_guild = permissions is not None and (
-            permissions.administrator or permissions.manage_guild
-        )
-        if not is_owner and not can_manage_guild:
-            await self.cog._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⛔ Permission required",
-                    "You need Manage Server permission to configure this key.",
-                    EMBED_ERROR,
-                ),
-                ephemeral=True,
-            )
-            return
-
-        api_key = self.api_key_input.value.strip()
-        if not api_key:
-            await self.cog._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⚠️ API key missing",
-                    "The API key cannot be empty.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-
-        guild_config = self.cog.config.guild(guild)
-        await guild_config.songlink_api_key.set(api_key)
-        await guild_config.lookup_cache.set({})
-        self.cog._warned_missing_songlink_keys.discard(guild.id)
-        await self.cog._respond_with_embed(
-            interaction,
-            _music_league_embed(
-                "✅ Song.link configured",
-                "The API key was saved for this server and will not be shown "
-                "in this response.",
-                EMBED_SUCCESS,
-            ),
-            ephemeral=True,
-        )
-
-
 class SubmitSongModal(discord.ui.Modal):
     def __init__(self, cog, guild_id):
         super().__init__(title="Submit a song", timeout=300)
@@ -493,17 +418,18 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     def __init__(self, bot):
         self.bot = bot
-        self._warned_missing_songlink_keys = set()
         self._dynamic_items_registered = False
+        self.track_resolver = TrackResolver()
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
             announcement_channel_id=None,
             notification_role_id=None,
-            songlink_api_key=None,
             rounds={},
             submissions=[],
             timezone="UTC",
-            lookup_cache={},
+            track_identity_cache={},
+            duplicate_scope="league",
+            same_work_policy="block",
         )
 
     async def _send_embed(
@@ -674,143 +600,43 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     async def cog_unload(self):
         self.weekly_schedule.cancel()
+        await self.track_resolver.close()
         if self._dynamic_items_registered:
             self.bot.remove_dynamic_items(PlaylistVoteButton, SubmitSongButton)
 
-    async def _lookup_cross_platform_track(self, guild, normalized_url, api_key):
-        try:
-            timeout = aiohttp.ClientTimeout(total=6)
-            params = {"url": sanitize_resolver_url(normalized_url)}
-            if api_key:
-                params["key"] = api_key
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(
-                    "https://api.song.link/v1-alpha.1/links",
-                    params=params,
-                ) as response:
-                    if response.status == 200:
-                        return get_songlink_metadata(
-                            await response.json(),
-                            normalized_url,
-                        )
-                    if response.status not in {404, 422}:
-                        LOGGER.warning(
-                            "Cross-platform track resolution returned HTTP %s "
-                            "for guild %s",
-                            response.status,
-                            guild.id,
-                        )
-        except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
-            LOGGER.warning(
-                "Cross-platform track resolution failed for guild %s",
-                guild.id,
-                exc_info=True,
-            )
-        return {}
-
-    async def _lookup_track(self, guild, normalized_url, identity):
+    async def _lookup_track(self, guild, url, identity=None, force=False):
         guild_config = self.config.guild(guild)
-        api_key = (await guild_config.songlink_api_key() or "").strip()
-        if not api_key and guild.id not in self._warned_missing_songlink_keys:
-            LOGGER.warning(
-                "Song.link API key is not configured for guild %s; cross-platform "
-                "links will not be generated.",
-                guild.id,
-            )
-            self._warned_missing_songlink_keys.add(guild.id)
-        cache_key = f"metadata-v7:songlink:{identity or normalized_url}"
-        cache = await guild_config.lookup_cache()
-        cached = cache.get(cache_key)
-        now = time.time()
-        if cached:
-            expires_at = cached.get("expires_at", 0)
-            if expires_at > now:
-                return cached.get("value")
+        cache = dict(await guild_config.track_identity_cache())
+        resolved, error = await self.track_resolver.resolve(url, cache, force=force)
+        await guild_config.track_identity_cache.set(cache)
+        return resolved, error
 
-        value: Dict[str, Optional[str]] = {
-            "title": None,
-            "artist": None,
-            "album": None,
-            "artwork_url": None,
-            "spotify_url": None,
-            "youtube_music_url": None,
-        }
-        resolver_task = (
-            asyncio.create_task(
-                self._lookup_cross_platform_track(guild, normalized_url, api_key)
-            )
-            if api_key
-            else None
-        )
-        endpoint = None
-        params = {}
-        if identity and identity.startswith("youtube:"):
-            video_id = identity.split(":", 1)[1]
-            source_url = f"https://www.youtube.com/watch?v={video_id}"
-            endpoint = "https://www.youtube.com/oembed"
-            params.update(format="json", url=source_url)
-        elif identity and identity.startswith("spotify:"):
-            endpoint = "https://open.spotify.com/oembed"
-            params.update(url=normalized_url)
-            value["spotify_url"] = normalized_url
-        else:
-            try:
-                host = urlsplit(normalized_url).hostname or ""
-            except ValueError:
-                host = ""
-            if "soundcloud.com" in host:
-                endpoint = "https://soundcloud.com/oembed"
-                params.update(format="json", url=normalized_url)
-
-        timeout = aiohttp.ClientTimeout(total=6)
-        if endpoint is not None:
-            try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(endpoint, params=params) as response:
-                        if response.status == 200:
-                            data = await response.json()
-                            value["title"] = data.get("title")
-                            value["artist"] = data.get("author_name")
-                            artwork_url = data.get("thumbnail_url")
-                            if self._is_https_url(artwork_url):
-                                value["artwork_url"] = artwork_url
-                        else:
-                            LOGGER.warning(
-                                "Track metadata lookup returned HTTP %s for guild %s",
-                                response.status,
-                                guild.id,
-                            )
-            except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
-                LOGGER.warning(
-                    "Track metadata lookup failed for guild %s",
-                    guild.id,
-                    exc_info=True,
-                )
-
-        if resolver_task is not None:
-            linked_metadata = await resolver_task
-            for key, metadata_value in linked_metadata.items():
-                if key == "artwork_url" and not self._is_https_url(metadata_value):
-                    continue
-                value[key] = metadata_value
-
-        has_result = any(value.values())
-        has_metadata = bool(value.get("title") or value.get("artist"))
-        has_platform_matches = bool(
-            value.get("spotify_url") and value.get("youtube_music_url")
-        )
-        cache_lifetime = (
-            24 * 60 * 60
-            if has_metadata and has_platform_matches
-            else 60 * 10
-        )
-        expires_at = now + cache_lifetime
-        async with guild_config.lookup_cache() as cache:
-            cache[cache_key] = {
-                "expires_at": expires_at,
-                "value": value if has_result else None,
-            }
-        return value if has_result else None
+    async def _persist_resolved_identity(
+        self, guild, identity, previous_identity=None
+    ):
+        guild_config = self.config.guild(guild)
+        cache = dict(await guild_config.track_identity_cache())
+        if previous_identity is not None:
+            old_indexes = set(identity_indexes(previous_identity))
+            for key in old_indexes - set(identity_indexes(identity)):
+                cache.pop(key, None)
+        manual = identity.get("resolved_via") == "manual"
+        for key in identity_indexes(identity):
+            existing = cache.get(key)
+            if isinstance(existing, dict):
+                existing["identity"] = identity
+                if manual:
+                    existing["expires_at"] = None
+            else:
+                cache[key] = {
+                    "identity": identity,
+                    "expires_at": (
+                        None
+                        if manual
+                        else datetime.now().timestamp() + 24 * 60 * 60
+                    ),
+                }
+        await guild_config.track_identity_cache.set(cache)
 
     @staticmethod
     def _is_https_url(url):
@@ -831,44 +657,58 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     async def _enrich_submissions(self, guild, submissions):
         for song in submissions:
+            identity = song.get("track_identity")
+            if identity:
+                self._apply_identity_to_song(song, identity)
+                continue
             original_url = song.get("original_url") or song.get("url")
             if not original_url:
                 continue
-            try:
-                normalized_url, identity = normalize_music_url(original_url)
-            except ValueError:
-                LOGGER.warning("Skipping malformed stored Music League URL")
-                continue
-            song["spotify_url"] = None
-            song["youtube_music_url"] = None
-            song.pop("spotify_search_url", None)
-            song.pop("youtube_music_search_url", None)
-            metadata = await self._lookup_track(
-                guild,
-                normalized_url,
-                identity,
-            )
-            if metadata:
-                if metadata.get("title"):
-                    song["title"] = metadata["title"]
-                if metadata.get("artist"):
-                    song["artist"] = metadata["artist"]
-                if metadata.get("album"):
-                    song["album"] = metadata["album"]
-                artwork_url = metadata.get("artwork_url")
-                song["artwork_url"] = (
-                    artwork_url if self._is_https_url(artwork_url) else None
-                )
-                for key in ("spotify_url", "youtube_music_url"):
-                    song[key] = metadata.get(key)
-            else:
-                song["artwork_url"] = None
+            resolved, _ = await self._lookup_track(guild, original_url)
+            if resolved:
+                song["track_identity"] = resolved
+                self._apply_identity_to_song(song, resolved)
 
-            if identity and identity.startswith("youtube:"):
-                song["platform"] = "youtube"
-            elif identity and identity.startswith("spotify:"):
-                song["platform"] = "spotify"
-            song["normalized_url"] = normalized_url
+    @staticmethod
+    def _apply_identity_to_song(song, identity):
+        song["title"] = identity.get("title") or song.get("title") or "Unknown track"
+        artists = identity.get("artists") or []
+        song["artist"] = artists[0] if artists else None
+        song["album"] = identity.get("album")
+        song["artwork_url"] = identity.get("artwork_url")
+        song["spotify_url"] = identity.get("spotify_url")
+        song["youtube_music_url"] = identity.get("ytm_url")
+        song["spotify_link_kind"] = identity.get("spotify_link_kind")
+        song["ytm_link_kind"] = identity.get("ytm_link_kind")
+        song["normalized_url"] = identity.get("spotify_url") if identity.get(
+            "spotify_id"
+        ) else identity.get("ytm_url")
+        song["platform"] = (
+            "spotify" if identity.get("spotify_id") and not identity.get("ytm_video_ids")
+            else "youtube"
+        )
+
+    @staticmethod
+    def _stored_song_identity(song):
+        identity = song.get("track_identity")
+        if identity:
+            return identity
+        legacy = {
+            "spotify_id": None,
+            "ytm_video_ids": [],
+            "isrc": song.get("isrc"),
+            "title": song.get("title"),
+            "artists": [song.get("artist")] if song.get("artist") else [],
+            "album": song.get("album"),
+        }
+        parsed = parse_music_link(
+            song.get("original_url") or song.get("url") or ""
+        )
+        if parsed.get("platform") == "spotify":
+            legacy["spotify_id"] = parsed.get("source_id")
+        elif parsed.get("platform") == "youtube":
+            legacy["ytm_video_ids"] = [parsed.get("source_id")]
+        return legacy
 
     def _components_v2_available(self):
         return all(
@@ -2127,40 +1967,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
         )
 
-    @musicleague.command(name="songlinkkey")
-    @commands.admin_or_permissions(manage_guild=True)
-    async def set_songlink_key(self, ctx):
-        """Privately set this server's Song.link API key."""
-        if ctx.interaction is None:
-            await self._send_embed(
-                ctx,
-                "🔐 Configure Song.link",
-                "Run `/musicleague songlinkkey` so the key can be entered in a "
-                "private form.",
-                colour=EMBED_WARNING,
-            )
-            return
-        await ctx.interaction.response.send_modal(
-            SonglinkApiKeyModal(self, ctx.guild.id)
-        )
-
-    @musicleague.command(name="songlinkkeyclear")
-    @commands.admin_or_permissions(manage_guild=True)
-    async def clear_songlink_key(self, ctx):
-        """Remove this server's Song.link API key."""
-        guild_config = self.config.guild(ctx.guild)
-        await guild_config.songlink_api_key.set(None)
-        await guild_config.lookup_cache.set({})
-        self._warned_missing_songlink_keys.discard(ctx.guild.id)
-        await self._send_embed(
-            ctx,
-            "🧹 Song.link key removed",
-            "Cross-platform links will not be shown until a Song.link API key "
-            "is configured.",
-            colour=EMBED_SUCCESS,
-            ephemeral=ctx.interaction is not None,
-        )
-
     @musicleague.command()
     @commands.admin_or_permissions(manage_guild=True)
     async def timezone(self, ctx, timezone_name: str):
@@ -2186,6 +1992,271 @@ class MusicLeague(commands.Cog, name="musicleague"):
             f"Weekly rounds will follow the `{timezone.zone}` time zone.",
             colour=EMBED_SUCCESS,
             ephemeral=ctx.interaction is not None,
+        )
+
+    @musicleague.command(name="duplicatescope")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def duplicate_scope(self, ctx, scope: str):
+        """Set duplicate checks to the current round or the whole league."""
+        scope = scope.strip().lower()
+        if scope not in {"round", "league"}:
+            await self._send_embed(
+                ctx,
+                "⚠️ Invalid duplicate scope",
+                "Choose `round` or `league`.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        await self.config.guild(ctx.guild).duplicate_scope.set(scope)
+        await self._send_embed(
+            ctx,
+            "🔎 Duplicate scope updated",
+            "Duplicate checks will use **{}** history.".format(scope),
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="sameworkpolicy")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def same_work_policy(self, ctx, policy: str):
+        """Set handling for different versions of an already-submitted song."""
+        policy = policy.strip().lower()
+        if policy not in {"block", "warn", "off"}:
+            await self._send_embed(
+                ctx,
+                "⚠️ Invalid version policy",
+                "Choose `block`, `warn`, or `off`.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        await self.config.guild(ctx.guild).same_work_policy.set(policy)
+        await self._send_embed(
+            ctx,
+            "🔧 Version policy updated",
+            "Different-version submissions will be set to **{}**.".format(policy),
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="identity")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def show_identity(self, ctx, member: discord.Member):
+        """Show the resolved identity for a current-round submission."""
+        week_start, _, _ = await self._get_weekly_state(ctx.guild)
+        rounds = await self.config.guild(ctx.guild).rounds()
+        song = next(
+            (
+                item
+                for item in rounds.get(week_start, {}).get("submissions", [])
+                if item.get("user_id") == member.id
+            ),
+            None,
+        )
+        identity = song.get("track_identity") if song else None
+        if identity is None:
+            await self._send_embed(
+                ctx,
+                "ℹ️ No resolved submission",
+                "{} has no submission in the current round.".format(member.display_name),
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        summary = (
+            "```json\n{}\n```".format(
+                json.dumps(identity, indent=2, ensure_ascii=False)[:3500]
+            )
+        )
+        await self._send_embed(
+            ctx,
+            "🔬 Resolved track identity",
+            summary,
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="forceresolve")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def force_resolve(self, ctx, member: discord.Member):
+        """Force a fresh resolution for a current-round submission."""
+        week_start, _, _ = await self._get_weekly_state(ctx.guild)
+        guild_config = self.config.guild(ctx.guild)
+        async with guild_config.rounds() as rounds:
+            song = next(
+                (
+                    item
+                    for item in rounds.get(week_start, {}).get("submissions", [])
+                    if item.get("user_id") == member.id
+                ),
+                None,
+            )
+            if song is None:
+                await self._send_embed(
+                    ctx,
+                    "ℹ️ No submission",
+                    "{} has no submission in the current round.".format(
+                        member.display_name
+                    ),
+                    colour=EMBED_WARNING,
+                    ephemeral=True,
+                )
+                return
+            source_url = song.get("original_url") or song.get("url")
+            previous_identity = dict(song.get("track_identity") or {})
+            previous_identity["ytm_video_ids"] = list(
+                previous_identity.get("ytm_video_ids") or []
+            )
+        resolved, error = await self._lookup_track(
+            ctx.guild, source_url, force=True
+        )
+        if error or resolved is None:
+            await self._send_embed(
+                ctx,
+                "⚠️ Re-resolution failed",
+                error or "The provider returned no track identity.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        await self.track_resolver.enrich_isrc(resolved)
+        await self._persist_resolved_identity(
+            ctx.guild, resolved, previous_identity=previous_identity
+        )
+        async with guild_config.rounds() as rounds:
+            song = next(
+                item
+                for item in rounds[week_start]["submissions"]
+                if item.get("user_id") == member.id
+            )
+            song["track_identity"] = resolved
+            self._apply_identity_to_song(song, resolved)
+        await self._send_embed(
+            ctx,
+            "🔄 Track re-resolved",
+            "The identity for **{}** was refreshed.".format(
+                discord.utils.escape_markdown(resolved.get("title") or "track")
+            ),
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="manuallinks")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def set_manual_links(
+        self,
+        ctx,
+        member: discord.Member,
+        spotify_url: Optional[str] = None,
+        youtube_music_url: Optional[str] = None,
+    ):
+        """Manually set direct Spotify and/or YouTube Music links."""
+        updates = {}
+        if spotify_url:
+            parsed = parse_music_link(spotify_url)
+            if parsed.get("platform") != "spotify" or parsed.get("error"):
+                await self._send_embed(
+                    ctx,
+                    "⚠️ Invalid Spotify link",
+                    "Provide a single Spotify track URL.",
+                    colour=EMBED_WARNING,
+                    ephemeral=True,
+                )
+                return
+            updates.update(
+                spotify_id=parsed["source_id"],
+                spotify_url=parsed["normalized_url"],
+                spotify_link_kind="direct",
+            )
+        if youtube_music_url:
+            parsed = parse_music_link(youtube_music_url)
+            if parsed.get("platform") != "youtube" or parsed.get("error"):
+                await self._send_embed(
+                    ctx,
+                    "⚠️ Invalid YouTube Music link",
+                    "Provide a single YouTube Music track URL.",
+                    colour=EMBED_WARNING,
+                    ephemeral=True,
+                )
+                return
+            video_id = parsed["source_id"]
+            updates.update(
+                ytm_video_ids=[video_id],
+                ytm_url=parsed["normalized_url"],
+                ytm_link_kind="direct",
+            )
+        if not updates:
+            await self._send_embed(
+                ctx,
+                "⚠️ No links supplied",
+                "Supply a Spotify URL, a YouTube Music URL, or both.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        week_start, _, _ = await self._get_weekly_state(ctx.guild)
+        guild_config = self.config.guild(ctx.guild)
+        async with guild_config.rounds() as rounds:
+            song = next(
+                (
+                    item
+                    for item in rounds.get(week_start, {}).get("submissions", [])
+                    if item.get("user_id") == member.id
+                ),
+                None,
+            )
+            if song is None or not song.get("track_identity"):
+                await self._send_embed(
+                    ctx,
+                    "ℹ️ No resolved submission",
+                    "{} has no resolved submission in the current round.".format(
+                        member.display_name
+                    ),
+                    colour=EMBED_WARNING,
+                    ephemeral=True,
+                )
+                return
+            identity = song["track_identity"]
+            previous_identity = dict(identity)
+            previous_identity["ytm_video_ids"] = list(
+                identity.get("ytm_video_ids") or []
+            )
+            if "ytm_video_ids" in updates:
+                updates["ytm_video_ids"] = list(
+                    dict.fromkeys(
+                        updates["ytm_video_ids"] + identity.get("ytm_video_ids", [])
+                    )
+                )
+            identity.update(updates)
+            identity.update(
+                confidence=1.0,
+                resolved_via="manual",
+                resolved_at=datetime.now().timestamp(),
+            )
+            self._apply_identity_to_song(song, identity)
+        await self._persist_resolved_identity(
+            ctx.guild, identity, previous_identity=previous_identity
+        )
+        await self._send_embed(
+            ctx,
+            "✅ Direct links saved",
+            "The manual links for **{}** are now marked as direct matches.".format(
+                discord.utils.escape_markdown(identity.get("title") or "track")
+            ),
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="forceaccept")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def force_accept(self, ctx, member: discord.Member, url: str):
+        """Force-accept a member's submission despite a duplicate."""
+        title, description, colour = await self._process_submission(
+            ctx.guild, member.id, url, force=True
+        )
+        await self._send_embed(
+            ctx, title, description, colour=colour, ephemeral=True
         )
 
     @musicleague.command(name="channel")
@@ -2387,22 +2458,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ephemeral=True,
         )
 
-    async def _process_submission(self, guild, user_id, url):
+    async def _process_submission(self, guild, user_id, url, force=False):
         url = url.strip()
-        try:
-            parsed_url = urlsplit(url)
-            valid_url = parsed_url.scheme.lower() in {"http", "https"} and bool(parsed_url.hostname)
-        except ValueError:
-            parsed_url = None
-            valid_url = False
-
-        if not valid_url or parsed_url is None:
-            return (
-                "⚠️ Invalid song link",
-                "Enter a full HTTP or HTTPS link to the song.",
-                EMBED_WARNING,
-            )
-
         week_start, phase, _ = await self._get_weekly_state(guild)
         if phase != "submissions":
             return (
@@ -2413,80 +2470,61 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 EMBED_WARNING,
             )
 
-        normalized_url, identity = normalize_music_url(url)
-        platform = "other"
-        host_name = (parsed_url.hostname or "").lower()
-        if host_name.startswith("www."):
-            host_name = host_name[4:]
-        if (identity and identity.startswith("spotify:")) or host_name in {
-            "open.spotify.com",
-            "spotify.com",
-        }:
-            platform = "spotify"
-        elif (
-            identity and identity.startswith("youtube:")
-        ) or host_name in {
-            "youtu.be",
-            "youtube.com",
-            "m.youtube.com",
-            "music.youtube.com",
-        }:
-            platform = "youtube"
-        elif "soundcloud.com" in normalized_url:
-            platform = "soundcloud"
-        elif "bandcamp.com" in normalized_url:
-            platform = "bandcamp"
-
-        metadata = await self._lookup_track(
-            guild,
-            normalized_url,
-            identity,
-        )
-        if metadata:
-            identified_title = metadata.get("title")
-            identified_artist = metadata.get("artist")
-            identified_album = metadata.get("album")
-            artwork_url = metadata.get("artwork_url")
-            spotify_url = metadata.get("spotify_url")
-            youtube_music_url = metadata.get("youtube_music_url")
-        else:
-            identified_title = None
-            identified_artist = None
-            identified_album = None
-            artwork_url = None
-            spotify_url = None
-            youtube_music_url = None
-
-        fallback_title = "Unknown track"
-        if parsed_url.hostname:
-            fallback_title = f"Track from {host_name}"
-        if identified_title:
-            submitted_title = identified_title
-        else:
-            submitted_title = fallback_title
-
-        async with self.config.guild(guild).rounds() as rounds:
-            submissions = rounds[week_start]["submissions"]
-            duplicate = next(
-                (
-                    song
-                    for song in submissions
-                    if is_duplicate_submission(
-                        [song],
-                        identity=identity,
-                        normalized_url=normalized_url,
-                        title=identified_title,
-                        artist=identified_artist,
-                    )
-                ),
-                None,
+        resolved, resolution_error = await self._lookup_track(guild, url)
+        if resolution_error or resolved is None:
+            return (
+                "⚠️ Invalid song link",
+                resolution_error or "Enter a Spotify or YouTube track link.",
+                EMBED_WARNING,
             )
-            if duplicate is not None and duplicate["user_id"] != user_id:
+        await self.track_resolver.enrich_isrc(resolved)
+        await self._persist_resolved_identity(guild, resolved)
+        guild_config = self.config.guild(guild)
+        scope = await guild_config.duplicate_scope()
+        same_work_policy = await guild_config.same_work_policy()
+
+        async with guild_config.rounds() as rounds:
+            submissions = rounds[week_start]["submissions"]
+            duplicate_candidates = submissions
+            if scope == "league":
+                duplicate_candidates = [
+                    song
+                    for round_data in rounds.values()
+                    for song in round_data.get("submissions", [])
+                ]
+            duplicate = None
+            duplicate_kind = None
+            current_submission_ids = {id(song) for song in submissions}
+            for song in duplicate_candidates:
+                if (
+                    song.get("user_id") == user_id
+                    and id(song) in current_submission_ids
+                ):
+                    continue
+                duplicate_kind = classify_duplicate_submission(
+                    resolved, self._stored_song_identity(song)
+                )
+                if duplicate_kind:
+                    duplicate = song
+                    break
+            if duplicate is not None and not force and (
+                duplicate_kind[0] == "exact" or same_work_policy == "block"
+            ):
+                conflicting_member = guild.get_member(duplicate["user_id"])
+                conflicting_name = (
+                    conflicting_member.display_name
+                    if conflicting_member is not None
+                    else "member {}".format(duplicate["user_id"])
+                )
                 return (
                     "🎶 Track already played",
-                    "### Great minds think alike!\n\n"
-                    "That track is already in this week's lineup. Pick another "
-                    "song so we can keep the mix full of surprises.",
+                    "### Pick another song\n\n"
+                    "**{}** submitted **{}**, which matches this submission as "
+                    "**{}**. Please choose another track.".format(
+                        discord.utils.escape_markdown(str(conflicting_name)),
+                        discord.utils.escape_markdown(str(duplicate.get("title") or "Unknown track")),
+                        duplicate_kind[1],
+                    ),
                     EMBED_WARNING,
                 )
             existing = next(
@@ -2495,18 +2533,12 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             song_data = {
                 "user_id": user_id,
-                "title": submitted_title,
-                "url": normalized_url,
+                "title": resolved.get("title"),
+                "url": url,
                 "original_url": url,
-                "normalized_url": normalized_url,
-                "identity": identity,
-                "platform": platform,
-                "artist": identified_artist,
-                "album": identified_album,
-                "artwork_url": artwork_url,
-                "spotify_url": spotify_url,
-                "youtube_music_url": youtube_music_url,
+                "track_identity": resolved,
             }
+            self._apply_identity_to_song(song_data, resolved)
             if existing is None:
                 submissions.append(song_data)
                 response = (
@@ -2523,6 +2555,25 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 )
                 title = "🔄 Submission updated"
 
+        if (
+            duplicate is not None
+            and duplicate_kind
+            and duplicate_kind[0] == "same_work"
+            and same_work_policy == "warn"
+            and not force
+        ):
+            response += (
+                "\n\n**Different-version warning:** this appears to be a different "
+                "version of a song already submitted."
+            )
+        if (
+            resolved.get("spotify_link_kind") == "search"
+            or resolved.get("ytm_link_kind") == "search"
+        ):
+            response += (
+                "\n\n**Search fallback:** at least one direct match could not be "
+                "verified. The playlist will label that provider as a search."
+            )
         return title, response, EMBED_SUCCESS
 
     @musicleague.command()
@@ -2570,6 +2621,144 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 else None
             ),
             files=[confirmation_file] if confirmation_file is not None else None,
+        )
+
+    @musicleague.command(name="upgradelink")
+    async def upgrade_link(self, ctx, spotify_url: str):
+        """Replace a search-kind Spotify link with a verified direct track link."""
+        parsed = parse_music_link(spotify_url)
+        if parsed.get("platform") not in {"spotify", "spotify_short"}:
+            await self._send_embed(
+                ctx,
+                "⚠️ Spotify track link required",
+                "Provide a single Spotify track URL or `spotify:track:` URI.",
+                colour=EMBED_WARNING,
+                ephemeral=ctx.interaction is not None,
+            )
+            return
+        week_start, _, _ = await self._get_weekly_state(ctx.guild)
+        guild_config = self.config.guild(ctx.guild)
+        async with guild_config.rounds() as rounds:
+            song = next(
+                (
+                    item
+                    for item in rounds.get(week_start, {}).get("submissions", [])
+                    if item.get("user_id") == ctx.author.id
+                ),
+                None,
+            )
+            if song is None or not song.get("track_identity"):
+                await self._send_embed(
+                    ctx,
+                    "ℹ️ No resolved submission",
+                    "Submit a song first, then you can upgrade its Spotify link.",
+                    colour=EMBED_WARNING,
+                    ephemeral=ctx.interaction is not None,
+                )
+                return
+            identity = dict(song["track_identity"])
+            if identity.get("spotify_link_kind") == "direct":
+                await self._send_embed(
+                    ctx,
+                    "ℹ️ Direct link already saved",
+                    "Your submission already has a direct Spotify track link.",
+                    colour=EMBED_SUCCESS,
+                    ephemeral=ctx.interaction is not None,
+                )
+                return
+        candidate, error = await self._lookup_track(ctx.guild, spotify_url)
+        score = score_track_match(identity, candidate) if candidate else None
+        if error or candidate is None or candidate.get("duration_s") is None or (
+            score is None or score < MATCH_MIN_SCORE
+        ):
+            await self._send_embed(
+                ctx,
+                "⚠️ Link not upgraded",
+                "That Spotify track does not confidently match your submission.",
+                colour=EMBED_WARNING,
+                ephemeral=ctx.interaction is not None,
+            )
+            return
+        upgraded_identity = dict(identity)
+        upgraded_identity.update(
+            spotify_id=candidate["spotify_id"],
+            spotify_url=candidate["spotify_url"],
+            spotify_link_kind="direct",
+        )
+        rounds = await guild_config.rounds()
+        duplicate_scope = await guild_config.duplicate_scope()
+        same_work_policy = await guild_config.same_work_policy()
+        candidate_rounds = (
+            [(week_start, rounds[week_start])]
+            if duplicate_scope == "round"
+            else rounds.items()
+        )
+        upgrade_warning = False
+        for round_key, other_round in candidate_rounds:
+            for other in other_round.get("submissions", []):
+                if (
+                    round_key == week_start
+                    and other.get("user_id") == ctx.author.id
+                ):
+                    continue
+                duplicate_kind = classify_duplicate_submission(
+                    upgraded_identity, self._stored_song_identity(other)
+                )
+                if duplicate_kind and (
+                    duplicate_kind[0] == "exact"
+                    or same_work_policy == "block"
+                ):
+                    await self._send_embed(
+                        ctx,
+                        "⚠️ Link not upgraded",
+                        "That Spotify track already belongs to another submission.",
+                        colour=EMBED_WARNING,
+                        ephemeral=ctx.interaction is not None,
+                    )
+                    return
+                if (
+                    duplicate_kind
+                    and duplicate_kind[0] == "same_work"
+                    and same_work_policy == "warn"
+                ):
+                    upgrade_warning = True
+        async with guild_config.rounds() as rounds:
+            song = next(
+                item
+                for item in rounds[week_start]["submissions"]
+                if item.get("user_id") == ctx.author.id
+            )
+            identity = song["track_identity"]
+            previous_identity = dict(identity)
+            previous_identity["ytm_video_ids"] = list(
+                identity.get("ytm_video_ids") or []
+            )
+            identity.update(
+                spotify_id=candidate["spotify_id"],
+                spotify_url=candidate["spotify_url"],
+                spotify_link_kind="direct",
+                confidence=1.0,
+                resolved_via="manual",
+                resolved_at=datetime.now().timestamp(),
+            )
+            self._apply_identity_to_song(song, identity)
+        await self._persist_resolved_identity(
+            ctx.guild, identity, previous_identity=previous_identity
+        )
+        upgrade_description = (
+            "Your submission now has a verified direct Spotify link."
+        )
+        if upgrade_warning:
+            upgrade_description += (
+                "\n\n**Different-version warning:** this appears to be a different "
+                "version of a song already submitted."
+            )
+        await self._send_embed(
+            ctx,
+            "✅ Spotify link upgraded",
+            upgrade_description,
+            colour=EMBED_SUCCESS,
+            ephemeral=ctx.interaction is not None,
         )
 
     @musicleague.command()
