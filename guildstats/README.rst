@@ -133,7 +133,9 @@ metadata.
 If GuildStats reports that Plotly and Kaleido are incompatible, the bot owner
 must run ``[p]pipinstall "plotly<6.1"`` and then
 ``[p]reload guildstats``. GuildStats pins that Plotly line because its bundled
-image exporter uses ``kaleido==0.1.0``.
+image exporter uses ``kaleido==0.1.0``. Top, weekly, and monthly leaderboards
+render their charts directly with Pillow when the external image exporter is
+unavailable.
 
 --------
 Credits:

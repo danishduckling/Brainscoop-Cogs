@@ -3599,6 +3599,103 @@ class GuildStats(commands.Cog):
             ),
         )
 
+    def _generate_leaderboard_graphic_fallback(
+        self,
+        _object: discord.Guild,
+        data: dict,
+        size: tuple[int, int],
+    ) -> Image.Image | None:
+        for key in (
+            "top_messages_members",
+            "top_messages_channels",
+            "top_voice_members",
+            "top_voice_channels",
+        ):
+            if data["graphic"].get(key) is not None:
+                values = data["graphic"][key]
+                break
+        else:
+            return None
+        if not values:
+            return Image.new("RGBA", size, (32, 34, 37, 0))
+
+        image = Image.new("RGBA", size, (32, 34, 37, 0))
+        draw = ImageDraw.Draw(image)
+        colors = [
+            "#38D9FF",
+            "#9D7CFF",
+            "#FFB86B",
+            "#60E6A8",
+            "#FF78A6",
+            "#7DA7FF",
+            "#4DD6B8",
+            "#C084FC",
+            "#FACC15",
+            "#FB7185",
+        ]
+        chart_size = int(min(size[0] * 0.5, size[1] * 0.76))
+        chart_left = int(size[0] * 0.06)
+        chart_top = int((size[1] - chart_size) / 2)
+        chart_box = (
+            chart_left,
+            chart_top,
+            chart_left + chart_size,
+            chart_top + chart_size,
+        )
+        total = sum(values.values())
+        start_angle = -90
+        for index, value in enumerate(values.values()):
+            end_angle = start_angle + (value / total * 360)
+            draw.pieslice(chart_box, start_angle, end_angle, fill=colors[index % len(colors)])
+            start_angle = end_angle
+        hole_inset = int(chart_size * 0.19)
+        draw.ellipse(
+            (
+                chart_left + hole_inset,
+                chart_top + hole_inset,
+                chart_left + chart_size - hole_inset,
+                chart_top + chart_size - hole_inset,
+            ),
+            fill=(32, 34, 37, 255),
+        )
+
+        legend_left = chart_left + chart_size + int(size[0] * 0.06)
+        legend_width = size[0] - legend_left - 25
+        row_height = max(44, int((size[1] - 30) / len(values)))
+        for index, (entity_id, value) in enumerate(values.items()):
+            y = 15 + index * row_height
+            draw.rounded_rectangle(
+                (legend_left, y + 11, legend_left + 22, y + 33),
+                radius=5,
+                fill=colors[index % len(colors)],
+            )
+            if key.endswith("members"):
+                member = _object.get_member(entity_id)
+                label = self.get_member_display(member) if member is not None else str(entity_id)
+            else:
+                channel = _object.get_channel(entity_id)
+                label = channel.name if channel is not None else str(entity_id)
+            label = self.remove_unprintable_characters(label)
+            if self.font[28].getlength(label) > legend_width - 120:
+                while label and self.font[28].getlength(label + "...") > legend_width - 120:
+                    label = label[:-1]
+                label += "..."
+            draw.text(
+                (legend_left + 36, y),
+                label,
+                fill=(232, 238, 255, 255),
+                font=self.font[28],
+            )
+            value_text = self.number_to_text_with_suffix(value)
+            value_width = self.font[28].getlength(value_text)
+            draw.text(
+                (size[0] - 25 - value_width, y),
+                value_text,
+                fill=(135, 148, 174, 255),
+                font=self.font[28],
+            )
+        return image
+
     def _generate_graphic(
         self,
         _object: discord.Member
@@ -3913,14 +4010,25 @@ class GuildStats(commands.Cog):
         except RuntimeError as error:
             if "Kaleido" not in str(error):
                 raise
-            raise commands.UserFeedbackCheckFailure(
-                _(
-                    "GuildStats cannot export charts because Plotly and Kaleido are incompatible "
-                    "or Kaleido is missing. Ask the bot owner to run "
-                    '`[p]pipinstall "plotly<6.1"` and then `[p]reload guildstats`.',
-                ),
-            ) from error
-        image = Image.open(io.BytesIO(graphic_bytes))
+            image = (
+                self._generate_leaderboard_graphic_fallback(
+                    _object,
+                    data,
+                    size or (1840, 621),
+                )
+                if isinstance(_object, discord.Guild)
+                else None
+            )
+            if image is None:
+                raise commands.UserFeedbackCheckFailure(
+                    _(
+                        "GuildStats cannot export charts because Plotly and Kaleido are "
+                        "incompatible or Kaleido is missing. Ask the bot owner to run "
+                        '`[p]pipinstall "plotly<6.1"` and then `[p]reload guildstats`.',
+                    ),
+                ) from error
+        else:
+            image = Image.open(io.BytesIO(graphic_bytes))
         if size is None:
             img.paste(image, (50, 301, 1890, 922), mask=image.split()[3])
         else:
