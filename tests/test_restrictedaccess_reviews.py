@@ -285,6 +285,11 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "> Please update your nickname, @\u200beveryone.\n> \n> Then reply here.", content
         )
         self.assertIn("\n\n**What happens next?**", content)
+        self.assertIn(
+            "Your request does not pause or cancel any ban deadline already announced "
+            "in the restricted channel.",
+            content,
+        )
         self.assertNotIn("@everyone", content)
         self.assertIsInstance(
             self.thread.send.await_args.kwargs["view"], self.module.ResolveThreadView
@@ -496,6 +501,11 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         content = self.thread.send.await_args.args[0]
         self.assertIn("> A question for @\u200beveryone\n> Please tell us more.", content)
         self.assertIn("\n\n**What happens next?**", content)
+        self.assertIn(
+            "Your request does not pause or cancel any ban deadline already announced "
+            "in the restricted channel.",
+            content,
+        )
         self.assertNotIn("@everyone", content)
         self.member.remove_roles.assert_not_called()
         view = self.review_message.edit.await_args.kwargs["view"]

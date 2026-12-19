@@ -172,7 +172,7 @@ review panel. After a successful ban run, the bot removes the warning and
 schedules the next notice three calendar months later. If warning removal fails,
 it is retried without repeating the completed bans. Warnings posted before
 this update were not tracked and must be removed manually. A pending review
-does not pause the ban deadline.
+does not pause or cancel any ban deadline already announced by a warning.
 
 | Package | Status | Notes |
 | --- | --- | --- |

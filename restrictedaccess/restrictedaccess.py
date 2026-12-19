@@ -859,8 +859,8 @@ class RestrictedAccess(commands.Cog, name="restricted"):
             "has not been removed.\n\n"
             f"**Message from the moderation team:**\n{_quote_moderator_message(reason)}\n\n"
             "**What happens next?**\n"
-            "You can reply here if you have questions. Any posted restricted-role "
-            "ban notice still applies.",
+            "You can reply here if you have questions. Your request does not pause or "
+            "cancel any ban deadline already announced in the restricted channel.",
             view=ResolveThreadView(self),
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, roles=False, users=[member], replied_user=False
@@ -897,7 +897,8 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                     f"{_quote_moderator_message(question)}\n\n"
                     "**What happens next?**\n"
                     "Your access request is still under review. You can reply here. "
-                    "Any posted restricted-role ban notice still applies.",
+                    "Your request does not pause or cancel any ban deadline already "
+                    "announced in the restricted channel.",
                     view=ResolveThreadView(self),
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False, roles=False, users=[member], replied_user=False
