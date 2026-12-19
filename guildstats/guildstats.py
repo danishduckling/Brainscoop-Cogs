@@ -8,9 +8,10 @@ from copy import deepcopy
 
 import discord
 import plotly.graph_objects as go
+from cairosvg import svg2png
 from discord.ext import tasks
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from redbot.core import Config, commands
 from redbot.core.bot import Red
@@ -28,15 +29,15 @@ if typing.TYPE_CHECKING:
 _: Translator = Translator("GuildStats", __file__)
 
 THEME_COLORS = {
-    (32, 34, 37): (13, 18, 32, 255),
-    (47, 49, 54): (24, 32, 52, 255),
-    (24, 26, 27): (32, 39, 67, 255),
-    (79, 84, 92): (105, 76, 255, 255),
-    (163, 163, 163): (165, 177, 203, 255),
+    (32, 34, 37): (15, 23, 42, 255),
+    (47, 49, 54): (30, 41, 59, 255),
+    (24, 26, 27): (20, 30, 45, 255),
+    (79, 84, 92): (71, 85, 105, 255),
+    (163, 163, 163): (148, 163, 184, 255),
 }
 CHART_COLORS = {
-    "messages": "#38D9FF",
-    "voice": "#9D7CFF",
+    "messages": "#60A5FA",
+    "voice": "#2DD4BF",
     "contributors": "#94A3B8",
 }
 
@@ -66,6 +67,21 @@ def _load_font(path: "Path", size: int, variation: str) -> ImageFont.FreeTypeFon
     return font
 
 
+class SvgIconRegistry:
+    def __init__(self, directory: "Path", names: typing.Iterable[str]) -> None:
+        self.paths = {name: directory / f"{name}.svg" for name in names}
+        self.cache: dict[str, bytes] = {}
+
+    def __getitem__(self, name: str) -> io.BytesIO:
+        if name not in self.cache:
+            self.cache[name] = svg2png(
+                url=str(self.paths[name]),
+                output_width=560,
+                output_height=560,
+            )
+        return io.BytesIO(self.cache[name])
+
+
 def _color_mask(image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
     channels = image.getchannel("R"), image.getchannel("G"), image.getchannel("B")
     masks = [
@@ -80,31 +96,17 @@ def _apply_visual_theme(image: Image.Image) -> Image.Image:
     for old_color, new_color in THEME_COLORS.items():
         image.paste(new_color, mask=_color_mask(image, old_color))
 
-    glow = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    glow_draw = ImageDraw.Draw(glow)
-    glow_draw.ellipse(
-        (-180, -180, int(image.width * 0.42), 240),
-        fill=(96, 72, 255, 72),
-    )
-    glow_draw.ellipse(
-        (int(image.width * 0.68), -240, image.width + 180, 200),
-        fill=(56, 217, 255, 52),
-    )
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=90))
-    glow.putalpha(ImageChops.multiply(glow.getchannel("A"), image.getchannel("A")))
-    image = Image.alpha_composite(image, glow)
-
     draw = ImageDraw.Draw(image)
     if image.width > 1200:
         draw.line(
             (28, 192, image.width - 28, 192),
-            fill=(93, 105, 255, 180),
-            width=4,
+            fill=(71, 85, 105, 150),
+            width=2,
         )
     draw.rounded_rectangle(
         (5, 5, image.width - 6, image.height - 6),
-        radius=46,
-        outline=(115, 126, 255, 100),
+        radius=34,
+        outline=(71, 85, 105, 110),
         width=2,
     )
     return image
@@ -213,9 +215,9 @@ class GuildStats(commands.Cog):
             for size in (30, 36, 40, 50, 60)
         }
         self.font_to_remove_unprintable_characters: TTFont = TTFont(self.font_path)
-        self.icons: dict[str, Path] = {
-            name: (bundled_data_path(self) / f"{name}.png")
-            for name in (
+        self.icons = SvgIconRegistry(
+            bundled_data_path(self),
+            (
                 "trophy",
                 "#",
                 "sound",
@@ -226,8 +228,8 @@ class GuildStats(commands.Cog):
                 "game",
                 "home",
                 "globe",
-            )
-        }
+            ),
+        )
 
     async def cog_load(self) -> None:
         await super().cog_load()
@@ -1624,7 +1626,56 @@ class GuildStats(commands.Cog):
                 },
             )
             if _type is None:
+                thirty_day_cutoff = (utc_now - dt.timedelta(days=30)).timestamp()
+                recent_message_members = {
+                    member_id
+                    for channel_id in all_channels_data
+                    for member_id, times in all_channels_data[channel_id]["messages"].items()
+                    for time in times
+                    if time >= thirty_day_cutoff
+                    and _object.get_member(int(member_id)) is not None
+                    and is_valid(int(member_id))
+                }
+                recent_voice_members = {
+                    member_id
+                    for channel_id in all_channels_data
+                    for member_id, sessions in all_channels_data[channel_id]["voice"].items()
+                    for start_time, end_time in sessions
+                    if end_time >= thirty_day_cutoff
+                    and _object.get_member(int(member_id)) is not None
+                    and is_valid(int(member_id))
+                }
+                active_members = recent_message_members | recent_voice_members
+                eligible_members = {
+                    member.id for member in _object.members if is_valid(member.id)
+                }
                 return {
+                    "community_pulse": {
+                        "active_members": len(active_members),
+                        "participation_rate": round(
+                            len(active_members) / len(eligible_members) * 100,
+                            ndigits=1,
+                        )
+                        if eligible_members
+                        else 0,
+                        "messages_per_active_member": round(
+                            sum(
+                                1
+                                for channel_id in all_channels_data
+                                for member_id, times in all_channels_data[channel_id][
+                                    "messages"
+                                ].items()
+                                for time in times
+                                if time >= thirty_day_cutoff
+                                and _object.get_member(int(member_id)) is not None
+                                and is_valid(int(member_id))
+                            )
+                            / len(active_members),
+                            ndigits=1,
+                        )
+                        if active_members
+                        else 0,
+                    },
                     "server_lookback": {  # shape: messages/hours
                         "text": sum(
                             all_channels_data[channel_id][f"total_{members_type_key}messages"]
@@ -3219,7 +3270,7 @@ class GuildStats(commands.Cog):
         # Member/Channel name & Member avatar.
         if isinstance(_object, discord.Member):
             image = Image.open(io.BytesIO(_object_display))
-            image = image.resize((140, 140))
+            image = image.resize((140, 140), Image.Resampling.LANCZOS)
             mask = Image.new("L", image.size, 0)
             d = ImageDraw.Draw(mask)
             d.rounded_rectangle(
@@ -3302,7 +3353,7 @@ class GuildStats(commands.Cog):
         elif isinstance(_object, discord.Role):
             if _object.display_icon is not None:
                 image = Image.open(io.BytesIO(_object_display))
-                image = image.resize((140, 140))
+                image = image.resize((140, 140), Image.Resampling.LANCZOS)
                 mask = Image.new("L", image.size, 0)
                 d = ImageDraw.Draw(mask)
                 d.rounded_rectangle(
@@ -3320,7 +3371,7 @@ class GuildStats(commands.Cog):
                     img.paste(image, (30, 30, 170, 170), mask=mask)
             else:
                 image = Image.open(self.icons["person"])
-                image = image.resize((140, 140))
+                image = image.resize((140, 140), Image.Resampling.LANCZOS)
                 img.paste(image, (30, 30, 170, 170), mask=image.split()[3])
             draw.text(
                 (190, 30),
@@ -3407,7 +3458,7 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[50],
                     )
                     image = Image.open(self.icons["game"])
-            image = image.resize((140, 140))
+            image = image.resize((140, 140), Image.Resampling.LANCZOS)
             img.paste(image, (30, 30, 170, 170), mask=image.split()[3])
         elif isinstance(_object, discord.CategoryChannel):
             draw.text(
@@ -3417,7 +3468,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[50],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((140, 140))
+            image = image.resize((140, 140), Image.Resampling.LANCZOS)
             img.paste(image, (30, 30, 170, 170), mask=image.split()[3])
         elif isinstance(_object, discord.TextChannel):
             draw.text(
@@ -3427,7 +3478,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[50],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((140, 140))
+            image = image.resize((140, 140), Image.Resampling.LANCZOS)
             img.paste(image, (30, 30, 170, 170), mask=image.split()[3])
         elif isinstance(_object, discord.VoiceChannel):
             draw.text(
@@ -3437,13 +3488,13 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[50],
             )
             image = Image.open(self.icons["sound"])
-            image = image.resize((140, 140))
+            image = image.resize((140, 140), Image.Resampling.LANCZOS)
             img.paste(image, (30, 30, 170, 170), mask=image.split()[3])
 
         # Guild name & Guild icon.
         if guild_icon is not None:
             image = Image.open(io.BytesIO(guild_icon))
-            image = image.resize((55, 55))
+            image = image.resize((55, 55), Image.Resampling.LANCZOS)
             mask = Image.new("L", image.size, 0)
             d = ImageDraw.Draw(mask)
             d.rounded_rectangle(
@@ -3478,7 +3529,7 @@ class GuildStats(commands.Cog):
                     )
                 ],
             )
-            image = image.resize((55, 55))
+            image = image.resize((55, 55), Image.Resampling.LANCZOS)
             img.paste(image, (190, 105, 245, 160), mask=image.split()[3])
             draw.text(
                 (255, 105),
@@ -3622,16 +3673,16 @@ class GuildStats(commands.Cog):
         image = Image.new("RGBA", size, (32, 34, 37, 0))
         draw = ImageDraw.Draw(image)
         colors = [
-            "#38D9FF",
-            "#9D7CFF",
-            "#FFB86B",
-            "#60E6A8",
-            "#FF78A6",
-            "#7DA7FF",
-            "#4DD6B8",
-            "#C084FC",
-            "#FACC15",
-            "#FB7185",
+            "#60A5FA",
+            "#38BDF8",
+            "#2DD4BF",
+            "#A78BFA",
+            "#F59E0B",
+            "#94A3B8",
+            "#3B82F6",
+            "#14B8A6",
+            "#D97706",
+            "#64748B",
         ]
         chart_size = int(min(size[0] * 0.5, size[1] * 0.76))
         chart_left = int(size[0] * 0.06)
@@ -3731,7 +3782,7 @@ class GuildStats(commands.Cog):
             draw.rounded_rectangle((30, 204, 1910, 952), radius=15, fill=(47, 49, 54))
             draw.text((50, 220), text=_("Graphic"), fill=(255, 255, 255), font=self.bold_font[40])
             image = Image.open(self.icons["query_stats"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1830, 214, 1900, 284), mask=image.split()[3])
             draw.rounded_rectangle((50, 301, 1890, 922), radius=15, fill=(32, 34, 37))
         else:
@@ -3811,8 +3862,8 @@ class GuildStats(commands.Cog):
             if size is None:
                 draw.ellipse(
                     (img.width - 110, 321, img.width - 70, 361),
-                    fill=(157, 124, 255),
-                    outline=(230, 220, 255),
+                    fill=(45, 212, 191),
+                    outline=(204, 251, 241),
                 )
                 x1 = (
                     img.width
@@ -3831,8 +3882,8 @@ class GuildStats(commands.Cog):
             else:
                 draw.ellipse(
                     (img.width - 60, 20, img.width - 20, 60),
-                    fill=(157, 124, 255),
-                    outline=(230, 220, 255),
+                    fill=(45, 212, 191),
+                    outline=(204, 251, 241),
                 )
                 x1 = (
                     img.width
@@ -3872,7 +3923,7 @@ class GuildStats(commands.Cog):
                     showlegend=False,
                     line={"width": 10, "shape": "spline", "smoothing": 0.8},
                     fill="tozeroy",
-                    fillcolor="rgba(157,124,255,0.16)",
+                    fillcolor="rgba(45,212,191,0.14)",
                     # yaxis="y2"
                 ),
             )
@@ -3880,8 +3931,8 @@ class GuildStats(commands.Cog):
             if size is None:
                 draw.ellipse(
                     (70, 321, 110, 361),
-                    fill=(56, 217, 255),
-                    outline=(220, 248, 255),
+                    fill=(96, 165, 250),
+                    outline=(219, 234, 254),
                 )
                 align_text_center(
                     (120, 321, 120, 361),
@@ -3892,8 +3943,8 @@ class GuildStats(commands.Cog):
             else:
                 draw.ellipse(
                     (20, 20, 60, 60),
-                    fill=(56, 217, 255),
-                    outline=(220, 248, 255),
+                    fill=(96, 165, 250),
+                    outline=(219, 234, 254),
                 )
                 align_text_center(
                     (70, 20, 70, 60),
@@ -3937,7 +3988,7 @@ class GuildStats(commands.Cog):
                     showlegend=False,
                     line={"width": 10, "shape": "spline", "smoothing": 0.8},
                     fill="tozeroy",
-                    fillcolor="rgba(56,217,255,0.16)",
+                    fillcolor="rgba(96,165,250,0.14)",
                 ),
             )
         for key in (
@@ -3977,12 +4028,12 @@ class GuildStats(commands.Cog):
                         textinfo="percent+label",
                         marker={
                             "colors": [
-                                "#38D9FF",
-                                "#9D7CFF",
-                                "#FFB86B",
-                                "#60E6A8",
-                                "#FF78A6",
-                                "#7DA7FF",
+                                "#60A5FA",
+                                "#38BDF8",
+                                "#2DD4BF",
+                                "#A78BFA",
+                                "#F59E0B",
+                                "#94A3B8",
                             ],
                             "line": {"color": "#111A2B", "width": 4},
                         },
@@ -4046,7 +4097,7 @@ class GuildStats(commands.Cog):
         if size is None:
             if default_state:
                 image = Image.open(self.icons["history"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(image, (30, 972, 80, 1022), mask=image.split()[3])
                 utc_now = dt.datetime.now(tz=dt.timezone.utc)
                 tracking_data_start_time = max(
@@ -4090,7 +4141,7 @@ class GuildStats(commands.Cog):
                     members_type=members_type,
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(
                     image,
                     (
@@ -4220,7 +4271,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["history"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
                 draw.rounded_rectangle((50, 301, 616, 418), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((50, 301, 325, 418), radius=15, fill=(24, 26, 27))
@@ -4260,7 +4311,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
                 draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -4314,7 +4365,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -4363,7 +4414,7 @@ class GuildStats(commands.Cog):
                 # draw.rounded_rectangle((1942, 204, 2548, 585), radius=15, fill=(47, 49, 54))
                 # align_text_center((1962, 214, 1962, 284), text="Server Ranks", fill=(255, 255, 255), font=self.bold_font[40])
                 # image = Image.open(self.icons["trophy"])
-                # image = image.resize((70, 70))
+                # image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 # img.paste(image, (2458, 214, 2528, 284), mask=image.split()[3])
                 # draw.rounded_rectangle((1962, 301, 2528, 418), radius=15, fill=(32, 34, 37))
                 # draw.rounded_rectangle((1962, 301, 2237, 418), radius=15, fill=(24, 26, 27))
@@ -4383,7 +4434,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["trophy"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (546, 625, 616, 695), mask=image.split()[3])
                 draw.rounded_rectangle((50, 712, 616, 829), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((50, 712, 325, 829), radius=15, fill=(24, 26, 27))
@@ -4431,10 +4482,10 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1503, 625, 1573, 695), mask=image.split()[3])
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (688, 715, 758, 785), mask=image.split()[3])
                 draw.rounded_rectangle((768, 712, 1573, 788), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((768, 712, 1218, 788), radius=15, fill=(24, 26, 27))
@@ -4459,7 +4510,7 @@ class GuildStats(commands.Cog):
                         font=self.font[36],
                     )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (688, 807, 758, 877), mask=image.split()[3])
                 draw.rounded_rectangle((768, 804, 1573, 880), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((768, 804, 1218, 880), radius=15, fill=(24, 26, 27))
@@ -4484,7 +4535,7 @@ class GuildStats(commands.Cog):
                         font=self.font[36],
                     )
                 image = Image.open(self.icons["game"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (688, 899, 758, 969), mask=image.split()[3])
                 draw.rounded_rectangle((768, 896, 1573, 972), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((768, 896, 1218, 972), radius=15, fill=(24, 26, 27))
@@ -4519,7 +4570,7 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[40],
                     )
                     image = Image.open(self.icons["query_stats"])
-                    image = image.resize((70, 70))
+                    image = image.resize((70, 70), Image.Resampling.LANCZOS)
                     img.paste(image, (1830, 1036, 1900, 1106), mask=image.split()[3])
                     draw.rounded_rectangle(
                         (50, 1123, 1890, 1387 + 200),
@@ -4527,7 +4578,7 @@ class GuildStats(commands.Cog):
                         fill=(32, 34, 37),
                     )
                     image: Image.Image = graphic
-                    image = image.resize((1840, 464))
+                    image = image.resize((1840, 464), Image.Resampling.LANCZOS)
                     img.paste(image, (50, 1123, 1890, 1387 + 200))
 
             elif _type == "activities":
@@ -4540,7 +4591,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["game"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (865, 214, 935, 284), mask=image.split()[3])
                 top_activities = list(data["top_activities"])
                 current_y = 301
@@ -4581,54 +4632,68 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1820, 214, 1890, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1005, 301, 1890, 976), radius=15, fill=(32, 34, 37))
                 image: Image.Image = graphic
-                image = image.resize((885, 675))
+                image = image.resize((885, 675), Image.Resampling.LANCZOS)
                 img.paste(image, (1005, 301, 1890, 976))
 
         elif isinstance(_object, discord.Guild):
             if _type is None:
-                # Server Lookback. box = 606 / empty = 30 | 2 cases / box = 117 / empty = 30
+                # Community pulse: 30-day participation and intensity.
                 draw.rounded_rectangle((30, 204, 636, 585), radius=15, fill=(47, 49, 54))
                 align_text_center(
                     (50, 214, 50, 284),
-                    text=_("Server Lookback"),
+                    text=_("Community · 30d"),
                     fill=(255, 255, 255),
                     font=self.bold_font[40],
                 )
-                image = Image.open(self.icons["history"])
-                image = image.resize((70, 70))
+                image = Image.open(self.icons["person"])
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
-                draw.rounded_rectangle((50, 301, 616, 418), radius=15, fill=(32, 34, 37))
-                draw.rounded_rectangle((50, 301, 325, 418), radius=15, fill=(24, 26, 27))
-                align_text_center(
-                    (50, 301, 325, 418),
-                    text=_("Text"),
-                    fill=(255, 255, 255),
-                    font=self.bold_font[36],
+                pulse_metrics = (
+                    (
+                        _("Active members"),
+                        self.number_to_text_with_suffix(
+                            data["community_pulse"]["active_members"],
+                        ),
+                    ),
+                    (
+                        _("Participation"),
+                        f"{data['community_pulse']['participation_rate']}%",
+                    ),
+                    (
+                        _("Messages / active member"),
+                        self.number_to_text_with_suffix(
+                            data["community_pulse"]["messages_per_active_member"],
+                        ),
+                    ),
                 )
-                align_text_center(
-                    (325, 301, 616, 418),
-                    text=f"{self.number_to_text_with_suffix(data['server_lookback']['text'])} message{'' if 0 < data['server_lookback']['text'] <= 1 else 's'}",
-                    fill=(255, 255, 255),
-                    font=self.font[36],
-                )
-                draw.rounded_rectangle((50, 448, 616, 565), radius=15, fill=(32, 34, 37))
-                draw.rounded_rectangle((50, 448, 325, 565), radius=15, fill=(24, 26, 27))
-                align_text_center(
-                    (50, 448, 325, 565),
-                    text=_("Voice"),
-                    fill=(255, 255, 255),
-                    font=self.bold_font[36],
-                )
-                align_text_center(
-                    (325, 448, 616, 565),
-                    text=f"{self.number_to_text_with_suffix(data['server_lookback']['voice'])} hour{'' if 0 < data['server_lookback']['voice'] <= 1 else 's'}",
-                    fill=(255, 255, 255),
-                    font=self.font[36],
-                )
+                for index, (label, value) in enumerate(pulse_metrics):
+                    row_top = 301 + index * 86
+                    draw.rounded_rectangle(
+                        (50, row_top, 616, row_top + 68),
+                        radius=12,
+                        fill=(32, 34, 37),
+                    )
+                    draw.rounded_rectangle(
+                        (50, row_top, 380, row_top + 68),
+                        radius=12,
+                        fill=(24, 26, 27),
+                    )
+                    align_text_center(
+                        (62, row_top, 368, row_top + 68),
+                        text=label,
+                        fill=(203, 213, 225),
+                        font=self.bold_font[30],
+                    )
+                    align_text_center(
+                        (380, row_top, 616, row_top + 68),
+                        text=value,
+                        fill=(255, 255, 255),
+                        font=self.font[36],
+                    )
 
                 # Messages. box = 606 / empty = 30 | 3 cases / box = 76 / empty = 16
                 draw.rounded_rectangle((668, 204, 1274, 585), radius=15, fill=(47, 49, 54))
@@ -4639,7 +4704,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
                 draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -4693,7 +4758,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -4747,10 +4812,10 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (865, 625, 935, 695), mask=image.split()[3])
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (50, 735, 120, 805), mask=image.split()[3])
                 draw.rounded_rectangle((150, 712, 935, 829), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((150, 712, 600, 829), radius=15, fill=(24, 26, 27))
@@ -4773,7 +4838,7 @@ class GuildStats(commands.Cog):
                         font=self.font[36],
                     )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (50, 882, 120, 952), mask=image.split()[3])
                 draw.rounded_rectangle((150, 859, 935, 976), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((150, 859, 600, 976), radius=15, fill=(24, 26, 27))
@@ -4805,10 +4870,10 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1820, 625, 1890, 695), mask=image.split()[3])
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1005, 735, 1075, 805), mask=image.split()[3])
                 draw.rounded_rectangle((1105, 712, 1890, 829), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1105, 712, 1555, 829), radius=15, fill=(24, 26, 27))
@@ -4829,7 +4894,7 @@ class GuildStats(commands.Cog):
                         font=self.font[36],
                     )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1005, 882, 1075, 952), mask=image.split()[3])
                 draw.rounded_rectangle((1105, 859, 1890, 976), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1105, 859, 1555, 976), radius=15, fill=(24, 26, 27))
@@ -4862,7 +4927,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["history"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
                 draw.rounded_rectangle((50, 301, 616, 565), radius=15, fill=(32, 34, 37))
                 align_text_center(
@@ -4887,7 +4952,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
                 draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -4941,7 +5006,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -4995,7 +5060,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (865, 625, 935, 695), mask=image.split()[3])
                 data["top_messages_members"] = list(data["top_messages_members"].items())
                 draw.rounded_rectangle((50, 712, 935, 788), radius=15, fill=(32, 34, 37))
@@ -5059,7 +5124,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1820, 625, 1890, 695), mask=image.split()[3])
                 data["top_messages_channels"] = list(data["top_messages_channels"].items())
                 draw.rounded_rectangle((1005, 712, 1890, 788), radius=15, fill=(32, 34, 37))
@@ -5124,7 +5189,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["history"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
                 draw.rounded_rectangle((50, 301, 616, 565), radius=15, fill=(32, 34, 37))
                 align_text_center(
@@ -5149,7 +5214,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["sound"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
                 draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -5203,7 +5268,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
                 draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -5257,7 +5322,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (865, 625, 935, 695), mask=image.split()[3])
                 data["top_voice_members"] = list(data["top_voice_members"].items())
                 draw.rounded_rectangle((50, 712, 935, 788), radius=15, fill=(32, 34, 37))
@@ -5321,7 +5386,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["#"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1820, 625, 1890, 695), mask=image.split()[3])
                 data["top_voice_channels"] = list(data["top_voice_channels"].items())
                 draw.rounded_rectangle((1005, 712, 1890, 788), radius=15, fill=(32, 34, 37))
@@ -5386,7 +5451,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["game"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (865, 214, 935, 284), mask=image.split()[3])
                 top_activities = list(data["top_activities"])
                 current_y = 301
@@ -5427,11 +5492,11 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1820, 214, 1890, 284), mask=image.split()[3])
                 draw.rounded_rectangle((1005, 301, 1890, 976), radius=15, fill=(32, 34, 37))
                 image: Image.Image = graphic
-                image = image.resize((885, 675))
+                image = image.resize((885, 675), Image.Resampling.LANCZOS)
                 img.paste(image, (1005, 301, 1890, 976))
 
             elif isinstance(_type, tuple):
@@ -5446,7 +5511,7 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[40],
                     )
                     image = Image.open(self.icons["person" if _type[2] == "members" else "#"])
-                    image = image.resize((70, 70))
+                    image = image.resize((70, 70), Image.Resampling.LANCZOS)
                     img.paste(image, (865, 214, 935, 284), mask=image.split()[3])
                     top = list(data[f"top_{_type[1]}_{_type[2]}"])
                     current_y = 301
@@ -5491,11 +5556,11 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[40],
                     )
                     image = Image.open(self.icons["query_stats"])
-                    image = image.resize((70, 70))
+                    image = image.resize((70, 70), Image.Resampling.LANCZOS)
                     img.paste(image, (1820, 214, 1890, 284), mask=image.split()[3])
                     draw.rounded_rectangle((1005, 301, 1890, 976), radius=15, fill=(32, 34, 37))
                     image: Image.Image = graphic
-                    image = image.resize((885, 675))
+                    image = image.resize((885, 675), Image.Resampling.LANCZOS)
                     img.paste(image, (1005, 301, 1890, 976))
                 elif _type[0] == "activity":
                     # Top Members. box = 925 / empty = 30 | 30 cases / box = 76 / empty = 16
@@ -5507,7 +5572,7 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[40],
                     )
                     image = Image.open(self.icons["person"])
-                    image = image.resize((70, 70))
+                    image = image.resize((70, 70), Image.Resampling.LANCZOS)
                     img.paste(image, (865, 214, 935, 284), mask=image.split()[3])
                     top = list(data["top_members"])
                     current_y = 301
@@ -5546,11 +5611,11 @@ class GuildStats(commands.Cog):
                         font=self.bold_font[40],
                     )
                     image = Image.open(self.icons["query_stats"])
-                    image = image.resize((70, 70))
+                    image = image.resize((70, 70), Image.Resampling.LANCZOS)
                     img.paste(image, (1820, 214, 1890, 284), mask=image.split()[3])
                     draw.rounded_rectangle((1005, 301, 1890, 976), radius=15, fill=(32, 34, 37))
                     image: Image.Image = graphic
-                    image = image.resize((885, 675))
+                    image = image.resize((885, 675), Image.Resampling.LANCZOS)
                     img.paste(image, (1005, 301, 1890, 976))
 
             if show_graphic:
@@ -5563,11 +5628,11 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1830, 1036, 1900, 1106), mask=image.split()[3])
                 draw.rounded_rectangle((50, 1123, 1890, 1387 + 200), radius=15, fill=(32, 34, 37))
                 image: Image.Image = graphic
-                image = image.resize((1840, 464))
+                image = image.resize((1840, 464), Image.Resampling.LANCZOS)
                 img.paste(image, (50, 1123, 1890, 1387 + 200))
 
         elif isinstance(_object, discord.CategoryChannel):
@@ -5580,7 +5645,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["history"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
             draw.rounded_rectangle((50, 301, 616, 418), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((50, 301, 325, 418), radius=15, fill=(24, 26, 27))
@@ -5620,7 +5685,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
             draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -5674,7 +5739,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["sound"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
             draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -5728,10 +5793,10 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["person"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (865, 625, 935, 695), mask=image.split()[3])
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (50, 735, 120, 805), mask=image.split()[3])
             draw.rounded_rectangle((150, 712, 935, 829), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((150, 712, 600, 829), radius=15, fill=(24, 26, 27))
@@ -5754,7 +5819,7 @@ class GuildStats(commands.Cog):
                     font=self.font[36],
                 )
             image = Image.open(self.icons["sound"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (50, 882, 120, 952), mask=image.split()[3])
             draw.rounded_rectangle((150, 859, 935, 976), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((150, 859, 600, 976), radius=15, fill=(24, 26, 27))
@@ -5786,10 +5851,10 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1820, 625, 1890, 695), mask=image.split()[3])
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1005, 735, 1075, 805), mask=image.split()[3])
             draw.rounded_rectangle((1105, 712, 1890, 829), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((1105, 712, 1555, 829), radius=15, fill=(24, 26, 27))
@@ -5812,7 +5877,7 @@ class GuildStats(commands.Cog):
                     font=self.font[36],
                 )
             image = Image.open(self.icons["sound"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1005, 882, 1075, 952), mask=image.split()[3])
             draw.rounded_rectangle((1105, 859, 1890, 976), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((1105, 859, 1555, 976), radius=15, fill=(24, 26, 27))
@@ -5845,7 +5910,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["history"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
             draw.rounded_rectangle((50, 301, 616, 565), radius=15, fill=(32, 34, 37))
             align_text_center(
@@ -5870,7 +5935,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
             draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -5924,7 +5989,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["person"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
             draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -5978,7 +6043,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["trophy"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (546, 625, 616, 695), mask=image.split()[3])
             draw.rounded_rectangle((50, 712, 616, 976), radius=15, fill=(32, 34, 37))
             align_text_center(
@@ -5997,7 +6062,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["#"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1503, 625, 1573, 695), mask=image.split()[3])
             data["top_messages_members"] = list(data["top_messages_members"].items())
             draw.rounded_rectangle((688, 712, 1573, 788), radius=15, fill=(32, 34, 37))
@@ -6062,11 +6127,11 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1830, 1036, 1900, 1106), mask=image.split()[3])
                 draw.rounded_rectangle((50, 1123, 1890, 1387 + 200), radius=15, fill=(32, 34, 37))
                 image: Image.Image = graphic
-                image = image.resize((1840, 464))
+                image = image.resize((1840, 464), Image.Resampling.LANCZOS)
                 img.paste(image, (50, 1123, 1890, 1387 + 200))
 
         elif isinstance(_object, discord.VoiceChannel):
@@ -6079,7 +6144,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["history"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (546, 214, 616, 284), mask=image.split()[3])
             draw.rounded_rectangle((50, 301, 616, 565), radius=15, fill=(32, 34, 37))
             align_text_center(
@@ -6104,7 +6169,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["sound"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1184, 214, 1254, 284), mask=image.split()[3])
             draw.rounded_rectangle((688, 301, 1254, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((688, 301, 910, 377), radius=15, fill=(24, 26, 27))
@@ -6158,7 +6223,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["person"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1822, 214, 1892, 284), mask=image.split()[3])
             draw.rounded_rectangle((1326, 301, 1892, 377), radius=15, fill=(32, 34, 37))
             draw.rounded_rectangle((1326, 301, 1548, 377), radius=15, fill=(24, 26, 27))
@@ -6212,7 +6277,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["trophy"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (546, 625, 616, 695), mask=image.split()[3])
             draw.rounded_rectangle((50, 712, 616, 976), radius=15, fill=(32, 34, 37))
             align_text_center(
@@ -6231,7 +6296,7 @@ class GuildStats(commands.Cog):
                 font=self.bold_font[40],
             )
             image = Image.open(self.icons["sound"])
-            image = image.resize((70, 70))
+            image = image.resize((70, 70), Image.Resampling.LANCZOS)
             img.paste(image, (1503, 625, 1573, 695), mask=image.split()[3])
             data["top_voice_members"] = list(data["top_voice_members"].items())
             draw.rounded_rectangle((688, 712, 1573, 788), radius=15, fill=(32, 34, 37))
@@ -6296,11 +6361,11 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[40],
                 )
                 image = Image.open(self.icons["query_stats"])
-                image = image.resize((70, 70))
+                image = image.resize((70, 70), Image.Resampling.LANCZOS)
                 img.paste(image, (1830, 1036, 1900, 1106), mask=image.split()[3])
                 draw.rounded_rectangle((50, 1123, 1890, 1387 + 200), radius=15, fill=(32, 34, 37))
                 image: Image.Image = graphic
-                image = image.resize((1840, 464))
+                image = image.resize((1840, 464), Image.Resampling.LANCZOS)
                 img.paste(image, (50, 1123, 1890, 1387 + 200))
 
         utc_now = dt.datetime.now(tz=dt.timezone.utc)
@@ -6330,7 +6395,7 @@ class GuildStats(commands.Cog):
         if show_graphic:
             if default_state:
                 image = Image.open(self.icons["history"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(image, (30, 1427 + 200, 80, 1477 + 200), mask=image.split()[3])
                 align_text_center(
                     (90, 1427 + 200, 90, 1477 + 200),
@@ -6348,7 +6413,7 @@ class GuildStats(commands.Cog):
                     members_type=members_type,
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(
                     image,
                     (
@@ -6373,7 +6438,7 @@ class GuildStats(commands.Cog):
         else:
             if default_state:
                 image = Image.open(self.icons["history"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(image, (30, 1016, 80, 1066), mask=image.split()[3])
                 align_text_center(
                     (90, 1016, 90, 1066),
@@ -6391,7 +6456,7 @@ class GuildStats(commands.Cog):
                     members_type=members_type,
                 )
                 image = Image.open(self.icons["person"])
-                image = image.resize((50, 50))
+                image = image.resize((50, 50), Image.Resampling.LANCZOS)
                 img.paste(
                     image,
                     (

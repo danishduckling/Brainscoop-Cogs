@@ -11,6 +11,27 @@ class GuildStatsDependenciesTests(unittest.TestCase):
 
         self.assertIn("plotly>=6.1", requirements)
         self.assertIn("kaleido>=1", requirements)
+        self.assertIn("cairosvg", requirements)
+
+    def test_icon_assets_are_svg_sources(self):
+        data_path = pathlib.Path(__file__).parents[1] / "guildstats" / "data"
+        names = (
+            "#",
+            "game",
+            "globe",
+            "graphic",
+            "history",
+            "home",
+            "person",
+            "query_stats",
+            "sound",
+            "trophy",
+        )
+
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue((data_path / f"{name}.svg").is_file())
+                self.assertFalse((data_path / f"{name}.png").exists())
 
 
 if __name__ == "__main__":
