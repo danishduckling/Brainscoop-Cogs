@@ -10,7 +10,7 @@ import discord
 import plotly.graph_objects as go
 from discord.ext import tasks
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from redbot.core import Config, commands
 from redbot.core.bot import Red
@@ -26,6 +26,19 @@ if typing.TYPE_CHECKING:
 # General repo credits.
 
 _: Translator = Translator("GuildStats", __file__)
+
+THEME_COLORS = {
+    (32, 34, 37): (13, 18, 32, 255),
+    (47, 49, 54): (24, 32, 52, 255),
+    (24, 26, 27): (32, 39, 67, 255),
+    (79, 84, 92): (105, 76, 255, 255),
+    (163, 163, 163): (165, 177, 203, 255),
+}
+CHART_COLORS = {
+    "messages": "#38D9FF",
+    "voice": "#9D7CFF",
+    "contributors": "#94A3B8",
+}
 
 
 def _format_interval(start: dt.datetime, end: dt.datetime) -> str:
@@ -51,6 +64,50 @@ def _load_font(path: "Path", size: int, variation: str) -> ImageFont.FreeTypeFon
     font = ImageFont.truetype(str(path), size=size)
     font.set_variation_by_name(variation)
     return font
+
+
+def _color_mask(image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    channels = image.getchannel("R"), image.getchannel("G"), image.getchannel("B")
+    masks = [
+        channel.point(lambda value, target=target: 255 if value == target else 0)
+        for channel, target in zip(channels, color)
+    ]
+    return ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2])
+
+
+def _apply_visual_theme(image: Image.Image) -> Image.Image:
+    image = image.convert("RGBA")
+    for old_color, new_color in THEME_COLORS.items():
+        image.paste(new_color, mask=_color_mask(image, old_color))
+
+    glow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow)
+    glow_draw.ellipse(
+        (-180, -180, int(image.width * 0.42), 240),
+        fill=(96, 72, 255, 72),
+    )
+    glow_draw.ellipse(
+        (int(image.width * 0.68), -240, image.width + 180, 200),
+        fill=(56, 217, 255, 52),
+    )
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=90))
+    glow.putalpha(ImageChops.multiply(glow.getchannel("A"), image.getchannel("A")))
+    image = Image.alpha_composite(image, glow)
+
+    draw = ImageDraw.Draw(image)
+    if image.width > 1200:
+        draw.line(
+            (28, 192, image.width - 28, 192),
+            fill=(93, 105, 255, 180),
+            width=4,
+        )
+    draw.rounded_rectangle(
+        (5, 5, image.width - 6, image.height - 6),
+        radius=46,
+        outline=(115, 126, 255, 100),
+        width=2,
+    )
+    return image
 
 
 class ObjectConverter(commands.Converter):
@@ -3585,11 +3642,16 @@ class GuildStats(commands.Cog):
 
         fig = go.Figure()
         fig.update_layout(
-            template="plotly_white",
+            template="none",
             paper_bgcolor="rgba(0,0,0,0)",  # Transparent background.
             plot_bgcolor="rgba(0,0,0,0)",  # Transparent background.
-            font_color="white",  # White characters font.
-            font_size=30,  # Characters font size.
+            font={
+                "color": "#E8EEFF",
+                "family": "Noto Sans, sans-serif",
+                "size": 27,
+            },
+            margin={"l": 35, "r": 35, "t": 82, "b": 35},
+            bargap=0.28,
             yaxis2={"overlaying": "y", "side": "right"},
         )
         x = list(range(-30, 1))
@@ -3597,8 +3659,8 @@ class GuildStats(commands.Cog):
             if size is None:
                 draw.ellipse(
                     (img.width - 110, 321, img.width - 70, 361),
-                    fill=(105, 105, 105),
-                    outline=(0, 0, 0),
+                    fill=(148, 163, 184),
+                    outline=(226, 232, 240),
                 )
                 x1 = (
                     img.width
@@ -3617,8 +3679,8 @@ class GuildStats(commands.Cog):
             else:
                 draw.ellipse(
                     (img.width - 60, 20, img.width - 20, 60),
-                    fill=(105, 105, 105),
-                    outline=(0, 0, 0),
+                    fill=(148, 163, 184),
+                    outline=(226, 232, 240),
                 )
                 x1 = (
                     img.width
@@ -3641,15 +3703,18 @@ class GuildStats(commands.Cog):
                     y=y3,
                     name=_("Contributors"),
                     showlegend=False,
-                    marker={"color": "rgb(105,105,105)"},
+                    marker={
+                        "color": CHART_COLORS["contributors"],
+                        "line": {"color": "rgba(226,232,240,0.45)", "width": 1},
+                    },
                 ),
             )
         if data["graphic"].get("voice") is not None:
             if size is None:
                 draw.ellipse(
                     (img.width - 110, 321, img.width - 70, 361),
-                    fill=(255, 0, 0),
-                    outline=(0, 0, 0),
+                    fill=(157, 124, 255),
+                    outline=(230, 220, 255),
                 )
                 x1 = (
                     img.width
@@ -3668,8 +3733,8 @@ class GuildStats(commands.Cog):
             else:
                 draw.ellipse(
                     (img.width - 60, 20, img.width - 20, 60),
-                    fill=(255, 0, 0),
-                    outline=(0, 0, 0),
+                    fill=(157, 124, 255),
+                    outline=(230, 220, 255),
                 )
                 x1 = (
                     img.width
@@ -3704,18 +3769,22 @@ class GuildStats(commands.Cog):
                 go.Scatter(
                     x=x,
                     y=y2,
-                    line_color="rgb(255,0,0)",
+                    line_color=CHART_COLORS["voice"],
                     name=_("Voice"),
                     showlegend=False,
-                    line={"width": 14},
+                    line={"width": 10, "shape": "spline", "smoothing": 0.8},
                     fill="tozeroy",
-                    fillcolor="rgba(255,0,0,0.2)",
+                    fillcolor="rgba(157,124,255,0.16)",
                     # yaxis="y2"
                 ),
             )
         if data["graphic"].get("messages") is not None:
             if size is None:
-                draw.ellipse((70, 321, 110, 361), fill=(0, 255, 0), outline=(0, 0, 0))
+                draw.ellipse(
+                    (70, 321, 110, 361),
+                    fill=(56, 217, 255),
+                    outline=(220, 248, 255),
+                )
                 align_text_center(
                     (120, 321, 120, 361),
                     text=f"{self.number_to_text_with_suffix(data['messages'][30])} Message{'' if 0 < data['messages'][30] <= 1 else 's'}",
@@ -3723,7 +3792,11 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[30],
                 )
             else:
-                draw.ellipse((20, 20, 60, 60), fill=(0, 255, 0), outline=(0, 0, 0))
+                draw.ellipse(
+                    (20, 20, 60, 60),
+                    fill=(56, 217, 255),
+                    outline=(220, 248, 255),
+                )
                 align_text_center(
                     (70, 20, 70, 60),
                     text=f"{self.number_to_text_with_suffix(data['messages'][30])} Message{'' if 0 < data['messages'][30] <= 1 else 's'}",
@@ -3761,12 +3834,12 @@ class GuildStats(commands.Cog):
                 go.Scatter(
                     x=x,
                     y=y1,
-                    line_color="rgb(0,255,0)",
+                    line_color=CHART_COLORS["messages"],
                     name=_("Messages"),
                     showlegend=False,
-                    line={"width": 14},
+                    line={"width": 10, "shape": "spline", "smoothing": 0.8},
                     fill="tozeroy",
-                    fillcolor="rgba(0,255,0,0.2)",
+                    fillcolor="rgba(56,217,255,0.16)",
                 ),
             )
         for key in (
@@ -3795,18 +3868,40 @@ class GuildStats(commands.Cog):
                             for label in data["graphic"][key]
                         ],
                         values=list(data["graphic"][key].values()),
-                        hole=0.3,
-                        textfont_size=20,
+                        hole=0.62,
+                        textfont_size=21,
                         textposition="inside",
-                        textfont={"color": "rgb(255,255,255)"},
+                        textfont={"color": "#E8EEFF", "family": "Noto Sans, sans-serif"},
                         textinfo="percent+label",
-                        marker={"line": {"color": "rgb(0,0,0)", "width": 2}},
+                        marker={
+                            "colors": [
+                                "#38D9FF",
+                                "#9D7CFF",
+                                "#FFB86B",
+                                "#60E6A8",
+                                "#FF78A6",
+                                "#7DA7FF",
+                            ],
+                            "line": {"color": "#111A2B", "width": 4},
+                        },
                         direction="clockwise",
                     ),
                 )
         # fig.update_traces(mode="lines")
-        fig.update_xaxes(type="category", tickvals=x)
-        fig.update_yaxes(showgrid=True)
+        fig.update_xaxes(
+            type="category",
+            tickvals=x,
+            showgrid=False,
+            zeroline=False,
+            tickfont={"color": "#8794AE", "size": 20},
+        )
+        fig.update_yaxes(
+            showgrid=True,
+            gridcolor="rgba(135,148,174,0.13)",
+            gridwidth=1,
+            zeroline=False,
+            tickfont={"color": "#8794AE", "size": 20},
+        )
 
         graphic_bytes: bytes = fig.to_image(
             format="png",
@@ -3890,6 +3985,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[30],
                 )
 
+        img = _apply_visual_theme(img)
         if not to_file:
             return img
         buffer = io.BytesIO()
@@ -6190,6 +6286,7 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[30],
                 )
 
+        img = _apply_visual_theme(img)
         if not to_file:
             return img
         buffer = io.BytesIO()

@@ -64,6 +64,7 @@ class GuildStatsView(discord.ui.View):
         self.show_graphic_in_main: bool = show_graphic_in_main
         self.graphic_mode: bool = graphic_mode
 
+        self.change_mode.label = "Stats" if graphic_mode else "Chart"
         self._message: discord.Message = None
         self._ready: asyncio.Event = asyncio.Event()
 
@@ -114,7 +115,12 @@ class GuildStatsView(discord.ui.View):
         super().stop()
         self._ready.set()
 
-    @discord.ui.button(emoji="📈", custom_id="change_mode", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(
+        label="Chart",
+        emoji="📈",
+        custom_id="change_mode",
+        style=discord.ButtonStyle.primary,
+    )
     async def change_mode(
         self,
         interaction: discord.Interaction,
@@ -122,6 +128,7 @@ class GuildStatsView(discord.ui.View):
     ) -> None:
         await interaction.response.defer(thinking=False)  # thinking=True
         self.graphic_mode: bool = not self.graphic_mode
+        self.change_mode.label = "Stats" if self.graphic_mode else "Chart"
         if self.graphic_mode:
             file: discord.File = await self.cog.generate_graphic(
                 self._object,
@@ -139,9 +146,14 @@ class GuildStatsView(discord.ui.View):
         #     await interaction.delete_original_response()
         # except discord.HTTPException:
         #     pass
-        await self._message.edit(attachments=[file])
+        await self._message.edit(attachments=[file], view=self)
 
-    @discord.ui.button(emoji="🔄", custom_id="reload_page", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(
+        label="Refresh",
+        emoji="🔄",
+        custom_id="reload_page",
+        style=discord.ButtonStyle.secondary,
+    )
     async def reload_page(
         self,
         interaction: discord.Interaction,
@@ -167,7 +179,12 @@ class GuildStatsView(discord.ui.View):
         #     pass
         await self._message.edit(attachments=[file])
 
-    @discord.ui.button(style=discord.ButtonStyle.danger, emoji="✖️", custom_id="close_page")
+    @discord.ui.button(
+        label="Close",
+        style=discord.ButtonStyle.danger,
+        emoji="✖️",
+        custom_id="close_page",
+    )
     async def close_page(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         try:
             await interaction.response.defer()

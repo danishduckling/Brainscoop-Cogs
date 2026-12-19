@@ -17,6 +17,10 @@ About this cog:
 ---------------
 
 A cog to generate images with messages and voice stats, for members, roles, guilds, categories, text channels, voice channels and activities!
+Stats cards use a high-contrast navy, violet, and cyan visual theme, with
+smoothed charts and clearly labeled controls for switching between stats and
+chart views, refreshing the image, and closing it. The bundled icon set uses
+matching glass-style tiles for consistent headers, statistics, and controls.
 
 ---------
 Commands:
