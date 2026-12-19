@@ -114,7 +114,7 @@ class BanLoggingTests(unittest.IsolatedAsyncioTestCase):
         kwargs = self.channel.send.await_args.kwargs
         embed = kwargs["embed"]
         fields = {field.name: field.value for field in embed.fields}
-        self.assertEqual(embed.colour, discord.Colour.black())
+        self.assertEqual(embed.colour, discord.Colour(0x000000))
         self.assertEqual(fields["Member"], "<@42>")
         self.assertIn("42", fields["Member ID"])
         self.assertEqual(fields["Banned by"], "<@99>")
