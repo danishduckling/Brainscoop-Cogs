@@ -14,6 +14,27 @@ Make sure Red's Downloader cog is available, then add this repository:
 [p]load musicleague
 ```
 
+To install the modular Utility Commands cog:
+
+```text
+[p]cog install brainscoop-cogs utilitycommands
+[p]load utilitycommands
+```
+
+Its `/say` command (also available as `[p]say`) lets moderators send a
+bot-authored message in the current or selected channel. Prefix commands retain
+all attachments from the invoking message, while slash commands support one
+attachment option. Mentions in sent text are not allowed to ping. The command
+requires Manage Messages permission through Red's moderator checks.
+
+Bot owners can set a persistent bot presence with `/botstatus playing`,
+`/botstatus listening`, `/botstatus watching`, and `/botstatus competing`.
+Each accepts a presence and activity text. The prefix syntax is
+`[p]botstatus <activity> <status> <text>`, as in `[p]botstatus playing online
+The Brain Scoop`. Use `[p]botstatus streaming <url> <text>` or
+`/botstatus streaming` with an http(s) stream URL. `/botstatus clear` removes
+the saved presence. The setting is restored when Red starts and reconnects.
+
 To install Restricted Access:
 
 ```text
@@ -117,6 +138,7 @@ pinned-message limit, then run the command again. The previous setting is retain
 
 | Package | Status | Notes |
 | --- | --- | --- |
+| `utilitycommands` | Implemented | Modular collection of simple community commands. `/say` and `[p]say` send bot-authored text and attachments. Bot owners can manage a persistent playing, listening, watching, competing, or streaming presence with the `/botstatus` subcommands. Commands are split into focused mixins so more features can be added independently. |
 | `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Pin Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
 | `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Based on [TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog), with local configurable ban logging and a retained license file. |

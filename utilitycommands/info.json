@@ -1,0 +1,13 @@
+{
+    "author": ["The Brain Scoop Community"],
+    "description": "A modular collection of simple, general-purpose utility commands for The Brain Scoop Discord community.",
+    "end_user_data_statement": "This cog does not store end user data. Bot-status text and stream URLs are stored globally so the configured presence can be restored after restart. Messages and attachments sent through utility commands are normal Discord messages governed by the server's retention policy.",
+    "hidden": false,
+    "disabled": false,
+    "install_msg": "Thanks for installing Utility Commands. Moderators can use `/say`; bot owners can manage a persistent presence with `/botstatus`, including playing, listening, watching, competing, and streaming activities.",
+    "min_bot_version": "3.5.0",
+    "name": "utilitycommands",
+    "short": "General-purpose commands for The Brain Scoop.",
+    "tags": ["brainscoop", "general", "utility"],
+    "type": "COG"
+}
