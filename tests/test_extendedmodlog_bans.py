@@ -99,7 +99,7 @@ class BanLoggingTests(unittest.IsolatedAsyncioTestCase):
         self.cog.modlog_channel = AsyncMock(return_value=self.channel)
         self.cog.get_audit_log_entry = AsyncMock(return_value=None)
 
-    async def test_embed_includes_matching_ban_details_and_red_colour(self):
+    async def test_embed_includes_matching_ban_details_and_black_colour(self):
         moderator = types.SimpleNamespace(mention="<@99>")
         self.cog.get_audit_log_entry.return_value = types.SimpleNamespace(
             user=moderator, reason="Spam"
@@ -114,7 +114,7 @@ class BanLoggingTests(unittest.IsolatedAsyncioTestCase):
         kwargs = self.channel.send.await_args.kwargs
         embed = kwargs["embed"]
         fields = {field.name: field.value for field in embed.fields}
-        self.assertEqual(embed.colour, discord.Colour.red())
+        self.assertEqual(embed.colour, discord.Colour.black())
         self.assertEqual(fields["Member"], "<@42>")
         self.assertIn("42", fields["Member ID"])
         self.assertEqual(fields["Banned by"], "<@99>")

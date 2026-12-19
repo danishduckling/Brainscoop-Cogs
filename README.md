@@ -78,7 +78,7 @@ external services on load.
 
 ExtendedModLog can log bans independently of member departures. Enable it with
 `[p]modlog toggle true member_ban`; it uses the standard modlog channel unless
-you set another with `[p]modlog channel #channel member_ban`. Ban embeds are red
+you set another with `[p]modlog channel #channel member_ban`. Ban embeds are black
 by default and can be customized with `[p]modlog colour <colour> member_ban`.
 They include the moderator and reason when a matching audit-log entry is
 available. The bot needs the View Audit Log permission for those details and

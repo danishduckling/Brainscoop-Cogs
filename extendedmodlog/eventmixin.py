@@ -151,7 +151,7 @@ class EventMixin:
             "voice_change": discord.Colour.magenta(),
             "user_join": discord.Colour.green(),
             "user_left": discord.Colour.dark_green(),
-            "user_ban": discord.Colour.red(),
+            "user_ban": discord.Colour.black(),
             "channel_change": discord.Colour.teal(),
             "channel_create": discord.Colour.teal(),
             "channel_delete": discord.Colour.dark_teal(),
