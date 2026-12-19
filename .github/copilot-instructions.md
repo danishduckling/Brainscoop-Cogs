@@ -38,21 +38,25 @@ APIs and discord.py; they are not services that run independently of Red.
   activity statistics images. Start with `guildstats.py` and `view.py`; bundled
   images/fonts are in `data/`, translations in `locales/`, and its command
   guide in `README.rst`.
+- `cmdlog/` is a GPL-3.0 fork of Vexed's command-usage logger. Commands and
+  event listeners are in `cmdlog.py`, log records in `objects.py`, channel
+  delivery in `channellogger.py`, and upstream utilities in `vexutils/`.
 - `tests/` contains `unittest` tests for pure cog logic and mocked cog
   interactions; some interaction tests require discord.py.
 - Each cog's `info.json` declares its metadata and any extra dependencies;
   root `info.json` describes the repository, not a cog. `pyproject.toml`
   configures formatting and Pyright rather than defining a project build.
 
-Both forks retain their upstream attribution and licenses; see `README.md` for
+The forks retain their upstream attribution and licenses; see `README.md` for
 their sources. Preserve those credits and licenses when changing them.
 
 ## Updating forked cogs
 
 - For an upstream update, use the matching skill:
-  [ExtendedModLog](skills/update-extendedmodlog/SKILL.md) or
-  [GuildStats](skills/update-guildstats/SKILL.md). Follow it even when the
-  update is requested without naming the skill.
+  [ExtendedModLog](skills/update-extendedmodlog/SKILL.md),
+  [GuildStats](skills/update-guildstats/SKILL.md), or
+  [CmdLog](skills/update-cmdlog/SKILL.md). Follow it even when the update is
+  requested without naming the skill.
 - Treat the recorded upstream revision as a comparison baseline, not a reason
   to replace the local package. Compare the old upstream, the requested target,
   and the current local code, including uncommitted changes. Port upstream

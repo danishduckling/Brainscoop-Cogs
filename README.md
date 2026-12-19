@@ -56,8 +56,25 @@ To install GuildStats, locally adapted from AAA3A's MIT-licensed cog:
 [p]load guildstats
 ```
 
+To install CmdLog, adapted from Vexed's GPL-3.0-licensed cog:
+
+```text
+[p]cog install brainscoop-cogs cmdlog
+[p]load cmdlog
+```
+
 The repository does not need to be listed in Red's public index to be added by
 its Git URL.
+
+CmdLog starts tracking command use when loaded, including commands in DMs, and
+writes records to Red's logs as well as a bounded in-memory cache. The cache is
+cleared on unload; bot logs remain until rotated. The owner can search the cache
+with `[p]cmdlog` and optionally configure a channel. Full prefix-command
+content, including arguments, is off by default; enabling
+`[p]cmdlog content true` can record sensitive information. Channel logs may
+persist until deleted. The upstream cog does not support individual
+data-deletion requests for these logs. It also checks upstream versions through
+external services on load.
 
 ExtendedModLog can log bans independently of member departures. Enable it with
 `[p]modlog toggle true member_ban`; it uses the standard modlog channel unless
@@ -143,6 +160,7 @@ pinned-message limit, then run the command again. The previous setting is retain
 | `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
 | `extendedmodlog` | Fork | Based on [TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog), with local configurable ban logging and a retained license file. |
 | `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats at `01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da`](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. It uses a refreshed navy, violet, and cyan card theme, redesigned glass-style icons, smoothed activity charts, and labeled refresh/chart/close controls. The separate `AAA3A_utils` cog repository is not required. |
+| `cmdlog` | Fork | Unmodified package from [Vexed01/Vex-Cogs at `87e0a81b15b8103fc59e29153b8970f5bb1579cb`](https://github.com/Vexed01/Vex-Cogs/tree/87e0a81b15b8103fc59e29153b8970f5bb1579cb/cmdlog). CmdLog and its bundled utilities retain their GPL-3.0 license in `cmdlog/LICENSE.txt`. |
 
 Installing a cog does not mean it is feature-complete. Check its cog information
 and release notes before enabling it on a production bot.
