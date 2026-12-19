@@ -4005,7 +4005,7 @@ class GuildStats(commands.Cog):
                 format="png",
                 width=1840 if size is None else size[0],
                 height=621 if size is None else size[1],
-                scale=1,
+                scale=2,
             )
         except RuntimeError as error:
             if "Kaleido" not in str(error):
@@ -4029,7 +4029,10 @@ class GuildStats(commands.Cog):
                     ),
                 ) from error
         else:
-            image = Image.open(io.BytesIO(graphic_bytes))
+            image = Image.open(io.BytesIO(graphic_bytes)).resize(
+                (1840, 621) if size is None else size,
+                Image.Resampling.LANCZOS,
+            )
         if size is None:
             img.paste(image, (50, 301, 1890, 922), mask=image.split()[3])
         else:
