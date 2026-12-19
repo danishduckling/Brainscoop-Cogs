@@ -1,7 +1,7 @@
 {
     "author": ["AAA3A"],
     "name": "GuildStats",
-    "install_msg": "Thank you for installing this locally maintained fork of AAA3A's GuildStats!\nDo `[p]help guildstats` to get the list of commands and their description. Original author: AAA3A (https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats). If you enjoy the original work, please consider supporting AAA3A on [Buy Me a Coffee](<https://www.buymeacoffee.com/aaa3a>) or [Ko-Fi](<https://ko-fi.com/aaa3a>)!",
+    "install_msg": "Thank you for installing this locally maintained fork of AAA3A's GuildStats!\nDownloader installs the Plotly, Kaleido, CairoSVG, Pillow, pandas, and fonttools requirements automatically. If package installation is blocked, the cog will provide the repair command when chart or SVG rendering is used. Run `[p]help guildstats` for commands. Original author: AAA3A (https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats). If you enjoy the original work, please consider supporting AAA3A on [Buy Me a Coffee](<https://www.buymeacoffee.com/aaa3a>) or [Ko-Fi](<https://ko-fi.com/aaa3a>)!",
     "short": "A cog to generate images with messages and voice stats, for members, roles, guilds, categories, text channels, voice channels and activities!",
     "description": "A cog to generate images with messages and voice stats, for members, roles, guilds, categories, text channels, voice channels and activities!",
     "tags": [

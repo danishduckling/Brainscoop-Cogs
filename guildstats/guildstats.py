@@ -7,8 +7,6 @@ from collections import Counter
 from copy import deepcopy
 
 import discord
-import plotly.graph_objects as go
-from cairosvg import svg2png
 from discord.ext import tasks
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -22,6 +20,24 @@ from .view import GuildStatsView
 
 if typing.TYPE_CHECKING:
     from pathlib import Path
+
+try:
+    import plotly.graph_objects as _go
+except ImportError as error:
+    go = None
+    PLOTLY_IMPORT_ERROR: ImportError | None = error
+else:
+    go = _go
+    PLOTLY_IMPORT_ERROR = None
+
+try:
+    from cairosvg import svg2png as _svg2png
+except (ImportError, OSError) as error:
+    svg2png = None
+    CAIROSVG_IMPORT_ERROR: ImportError | OSError | None = error
+else:
+    svg2png = _svg2png
+    CAIROSVG_IMPORT_ERROR = None
 
 # Credits:
 # General repo credits.
@@ -73,6 +89,14 @@ class SvgIconRegistry:
         self.cache: dict[str, bytes] = {}
 
     def __getitem__(self, name: str) -> io.BytesIO:
+        if svg2png is None:
+            raise commands.UserFeedbackCheckFailure(
+                _(
+                    "GuildStats cannot load its SVG icons because CairoSVG is unavailable. "
+                    'Ask the bot owner to run `[p]pipinstall cairosvg` and then '
+                    "`[p]reload guildstats`.",
+                ),
+            ) from CAIROSVG_IMPORT_ERROR
         if name not in self.cache:
             self.cache[name] = svg2png(
                 url=str(self.paths[name]),
@@ -3774,6 +3798,14 @@ class GuildStats(commands.Cog):
         default_state: bool,
         first_loading_time: dt.datetime,
     ) -> Image.Image | discord.File:
+        if go is None:
+            raise commands.UserFeedbackCheckFailure(
+                _(
+                    "GuildStats cannot render charts because Plotly is unavailable. Ask the "
+                    'bot owner to run `[p]pipinstall "plotly>=6.1"` and then '
+                    "`[p]reload guildstats`.",
+                ),
+            ) from PLOTLY_IMPORT_ERROR
         if isinstance(_object, tuple):
             _object = _object[0]
         draw: ImageDraw.ImageDraw = ImageDraw.Draw(img)

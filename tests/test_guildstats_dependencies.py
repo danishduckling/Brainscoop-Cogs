@@ -13,6 +13,9 @@ class GuildStatsDependenciesTests(unittest.TestCase):
         self.assertIn("kaleido>=1", requirements)
         self.assertIn("cairosvg", requirements)
 
+        install_message = json.loads(info_path.read_text(encoding="utf-8"))["install_msg"]
+        self.assertIn("installs the Plotly, Kaleido, CairoSVG", install_message)
+
     def test_icon_assets_are_svg_sources(self):
         data_path = pathlib.Path(__file__).parents[1] / "guildstats" / "data"
         names = (
