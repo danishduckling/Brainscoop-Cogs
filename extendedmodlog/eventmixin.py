@@ -86,6 +86,7 @@ class EventChooser(Converter):
             "voice_change",
             "user_join",
             "user_left",
+            "user_ban",
             "channel_change",
             "channel_create",
             "channel_delete",
@@ -150,6 +151,7 @@ class EventMixin:
             "voice_change": discord.Colour.magenta(),
             "user_join": discord.Colour.green(),
             "user_left": discord.Colour.dark_green(),
+            "user_ban": discord.Colour.red(),
             "channel_change": discord.Colour.teal(),
             "channel_create": discord.Colour.teal(),
             "channel_delete": discord.Colour.dark_teal(),
@@ -796,6 +798,10 @@ class EventMixin:
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         guild = member.guild
+        if guild.id in self._ban_cache:
+            self._ban_cache[guild.id] = [
+                user_id for user_id in self._ban_cache[guild.id] if user_id != member.id
+            ]
         if guild.id not in self.settings:
             return
         if not self.settings[guild.id]["user_join"]["enabled"]:
@@ -861,14 +867,82 @@ class EventMixin:
             await channel.send(msg, allowed_mentions=self.allowed_mentions)
 
     @commands.Cog.listener()
-    async def on_member_ban(self, guild: discord.Guild, member: discord.Member):
-        """
-        This is only used to track that the user was banned and not kicked/removed
-        """
+    async def on_member_ban(self, guild: discord.Guild, member: Union[discord.User, discord.Member]):
         if guild.id not in self._ban_cache:
             self._ban_cache[guild.id] = [member.id]
         else:
             self._ban_cache[guild.id].append(member.id)
+
+        if guild.id not in self.settings or not self.settings[guild.id]["user_ban"]["enabled"]:
+            return
+        if await self.bot.cog_disabled_in_guild(self, guild):
+            return
+        if guild.me.is_timed_out() or await self.is_ignored_user(guild, member):
+            return
+        try:
+            channel = await self.modlog_channel(guild, "user_ban")
+        except RuntimeError as exc:
+            logger.warning("Cannot send ban log for guild %s: %s", guild.id, exc)
+            return
+
+        await i18n.set_contextual_locales_from_guild(self.bot, guild)
+        time = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            entry = await self.get_audit_log_entry(
+                guild,
+                member,
+                discord.AuditLogAction.ban,
+                after=time - datetime.timedelta(seconds=10),
+            )
+        except discord.HTTPException:
+            logger.warning("Could not retrieve ban audit log for guild %s", guild.id, exc_info=True)
+            entry = None
+        moderator = getattr(entry, "user", None)
+        reason = getattr(entry, "reason", None)
+        if moderator and await self.is_ignored_mod(guild, moderator):
+            return
+
+        embed_links = (
+            channel.permissions_for(guild.me).embed_links
+            and self.settings[guild.id]["user_ban"]["embed"]
+        )
+        if embed_links:
+            embed = discord.Embed(
+                description=str(member),
+                colour=await self.get_event_colour(guild, "user_ban"),
+                timestamp=time,
+            )
+            embed.add_field(name=_("Member"), value=member.mention)
+            embed.add_field(name=_("Member ID"), value=box(str(member.id)))
+            joined = getattr(member, "joined_at", None)
+            if joined is not None:
+                member_time = (
+                    f"{discord.utils.format_dt(joined, 'D')} "
+                    f"({discord.utils.format_dt(joined, 'R')})"
+                )
+                embed.add_field(name=_("Member since:"), value=member_time)
+            if moderator:
+                embed.add_field(name=_("Banned by"), value=moderator.mention)
+            if reason:
+                embed.add_field(name=_("Reason"), value=str(reason), inline=False)
+            embed.set_author(
+                name=_("{member} ({m_id}) has been banned").format(member=member, m_id=member.id),
+                icon_url=member.display_avatar,
+            )
+            embed.set_thumbnail(url=member.display_avatar)
+            await channel.send(embed=embed, allowed_mentions=self.allowed_mentions)
+        else:
+            msg = _("{emoji} {time} **{member}** (`{m_id}`) was banned.").format(
+                emoji=self.settings[guild.id]["user_ban"]["emoji"],
+                time=discord.utils.format_dt(time),
+                member=member,
+                m_id=member.id,
+            )
+            if moderator:
+                msg += "\n" + _("Banned by: {moderator}").format(moderator=moderator)
+            if reason:
+                msg += "\n" + _("Reason: {reason}").format(reason=reason)
+            await channel.send(msg, allowed_mentions=self.allowed_mentions)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -876,6 +950,9 @@ class EventMixin:
         await asyncio.sleep(5)
         if guild.id in self._ban_cache and member.id in self._ban_cache[guild.id]:
             # was a ban so we can leave early
+            self._ban_cache[guild.id] = [
+                user_id for user_id in self._ban_cache[guild.id] if user_id != member.id
+            ]
             return
         if guild.id not in self.settings:
             return
@@ -1198,6 +1275,7 @@ class EventMixin:
         removed_roles: Optional[List[discord.Role]] = None,
         added_roles: Optional[List[discord.Role]] = None,
         channel_id: Optional[int] = None,
+        after: Optional[datetime.datetime] = None,
     ) -> Optional[discord.AuditLogEntry]:
         entry = None
         if isinstance(target, int) or target is None:
@@ -1211,8 +1289,11 @@ class EventMixin:
             await asyncio.sleep(5)
             # wait 5 seconds incase the audit log entry is slow and we prioritize the cache
             if guild.id in self.audit_log:
-                for log in self.audit_log[guild.id]:
+                cached_logs = self.audit_log[guild.id]
+                for log in (reversed(cached_logs) if after is not None else cached_logs):
                     if log.action != action:
+                        continue
+                    if after is not None and log.created_at < after:
                         continue
                     if (
                         datetime.datetime.now(datetime.timezone.utc) - log.created_at
@@ -1268,6 +1349,8 @@ class EventMixin:
 
             if entry is None:
                 async for log in guild.audit_logs(limit=5, action=action):
+                    if after is not None and log.created_at < after:
+                        continue
                     if (
                         datetime.datetime.now(datetime.timezone.utc) - log.created_at
                     ) > datetime.timedelta(minutes=10):

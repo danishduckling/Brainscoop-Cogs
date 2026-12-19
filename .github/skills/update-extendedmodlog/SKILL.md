@@ -20,9 +20,14 @@ A request to check for updates alone does not authorize applying them.
 
 ## Local differences and compatibility
 
-- The package follows upstream without local code customizations. Earlier
-  local ban-logging changes were intentionally removed; do not reintroduce
-  them. Keep the separately retained local license and upstream author credits.
+- Local `member_ban` logging uses a separate event setting, a red-by-default
+  embed, recent matching audit-log attribution when available, and text
+  fallback. Its ban cache suppresses a duplicate leave event and is cleared
+  on rejoin or when the matching departure is suppressed. Preserve or adapt
+  this behavior when
+  upstream changes event handlers, event settings, or audit-log lookup.
+  Earlier experimental ban-logging changes were intentionally removed; do not
+  restore them. Keep the local license and upstream author credits.
 - Upstream metadata sets `max_bot_version` to `0.0.0` and `min_bot_version`
   to `3.5.0`. Current Red Downloader ignores a maximum below the minimum;
   check the relevant Red version's compatibility behavior when updating.

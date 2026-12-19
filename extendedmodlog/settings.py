@@ -77,6 +77,13 @@ inv_settings = {
         "emoji": "\N{OUTBOX TRAY}\N{VARIATION SELECTOR-16}",
         "embed": True,
     },
+    "user_ban": {
+        "enabled": False,
+        "channel": None,
+        "colour": None,
+        "emoji": "\N{HAMMER}",
+        "embed": True,
+    },
     "channel_change": {
         "enabled": False,
         "channel": None,

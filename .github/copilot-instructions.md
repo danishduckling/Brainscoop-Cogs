@@ -38,7 +38,8 @@ APIs and discord.py; they are not services that run independently of Red.
   activity statistics images. Start with `guildstats.py` and `view.py`; bundled
   images/fonts are in `data/`, translations in `locales/`, and its command
   guide in `README.rst`.
-- `tests/` contains the repository's `unittest` tests for pure cog logic.
+- `tests/` contains `unittest` tests for pure cog logic and mocked cog
+  interactions; some interaction tests require discord.py.
 - Each cog's `info.json` declares its metadata and any extra dependencies;
   root `info.json` describes the repository, not a cog. `pyproject.toml`
   configures formatting and Pyright rather than defining a project build.
@@ -127,9 +128,9 @@ their sources. Preserve those credits and licenses when changing them.
   cannot be resolved, use discovery, for example
   `python -m unittest discover -s tests -p test_musicleague_logic.py`.
 - Run all unit tests with `python -m unittest discover -s tests`.
-- The pure-logic tests do not require a running Discord bot; they do not
-  validate Discord interactions, permissions, scheduler execution, or live
-  integrations.
+- The tests do not require a running Discord bot; mocked interaction tests
+  require discord.py and may be skipped when it is unavailable. They do not
+  validate real Discord permissions, scheduler execution, or live integrations.
   Exercise those changes in a suitable Red test server where possible.
 - CI's lint workflow runs
   `python -m flake8 . --count --select=E9,F7,F82 --show-source` on Python 3.8;
