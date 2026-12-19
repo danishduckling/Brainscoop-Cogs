@@ -21,7 +21,7 @@ To install Restricted Access:
 [p]load restrictedaccess
 ```
 
-To install the modified ExtendedModLog cog instead:
+To install ExtendedModLog instead:
 
 ```text
 [p]cog install brainscoop-cogs extendedmodlog
@@ -110,8 +110,8 @@ pinned-message limit, then run the command again. The previous setting is retain
 | --- | --- | --- |
 | `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the role when the notice ends. Requires Manage Roles, Pin Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
 | `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission titles are retrieved from public unauthenticated metadata where available. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use branded Components V2 layouts with a top banner where supported, with standard embeds as a compatibility fallback. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. The previous round's winner sets the prompt for the round after next. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, and notification role with `/musicleague timezone`, `/musicleague channel`, and `/musicleague notifyrole`; they can test prompts and phases with `/musicleague forceprompt` and `/musicleague triggerphase`. Playlists use privacy-preserving Components V2 messages, automatically published at voting open, with provider metadata and optional cross-platform links. The schedule defaults to UTC. |
-| `extendedmodlog` | Fork | Modified from [TrustyJAID/Trusty-cogs](https://github.com/TrustyJAID/Trusty-cogs/tree/master/extendedmodlog). The upstream authors and license are retained. |
-| `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. The separate `AAA3A_utils` cog repository is not required. |
+| `extendedmodlog` | Fork | Unmodified package from [TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog), with a retained local license file. |
+| `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats at `01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da`](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. The separate `AAA3A_utils` cog repository is not required. |
 
 Installing a cog does not mean it is feature-complete. Check its cog information
 and release notes before enabling it on a production bot.
@@ -125,4 +125,6 @@ inside its package where practical, so it remains independently installable.
 
 Update the root `info.json` only for repository-wide information. For a fork,
 retain its upstream attribution and license, and describe the upstream source
-and local changes in this README and the cog's metadata.
+and local changes in this README and the cog's metadata. Record the full
+upstream commit used for the package and update it after each complete upstream
+integration; do not advance it for a partial update.

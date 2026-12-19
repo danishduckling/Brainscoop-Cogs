@@ -46,6 +46,24 @@ APIs and discord.py; they are not services that run independently of Red.
 Both forks retain their upstream attribution and licenses; see `README.md` for
 their sources. Preserve those credits and licenses when changing them.
 
+## Updating forked cogs
+
+- For an upstream update, use the matching skill:
+  [ExtendedModLog](skills/update-extendedmodlog/SKILL.md) or
+  [GuildStats](skills/update-guildstats/SKILL.md). Follow it even when the
+  update is requested without naming the skill.
+- Treat the recorded upstream revision as a comparison baseline, not a reason
+  to replace the local package. Compare the old upstream, the requested target,
+  and the current local code, including uncommitted changes. Port upstream
+  changes while preserving or adapting local behavior, and review additions,
+  deletions, assets, dependencies, licenses, and persisted-data compatibility.
+- Do not merge an entire upstream repository into this multi-cog repository,
+  overwrite local work, or advance the recorded baseline for a partial update.
+  If a customization cannot be reconciled or the baseline cannot be established
+  reliably, explain the uncertainty and ask before making a destructive choice.
+  Document the resulting revision and local differences; report skipped changes
+  and validation that could not be performed.
+
 ## Important behavior and compatibility
 
 - Music League rounds start Sunday in the configured time zone (UTC by
@@ -81,6 +99,11 @@ their sources. Preserve those credits and licenses when changing them.
 - Update the root `README.md` install instructions and cog table for new cogs.
   Update the root `info.json` only for repository-wide metadata.
 - For forks, retain upstream credits and licenses and document local changes.
+- Whenever adding a forked cog, create a matching `.github/skills/<name>/SKILL.md`
+  with upstream source, revision tracking, local adaptations, update procedure,
+  and relevant validation. Link it from the fork-update section above and add
+  the upstream revision to the root `README.md`. Maintain both when updating
+  the fork; do not record a complete baseline for a partial integration.
 - Store server-specific persistent settings with Red's `Config`; start and stop
   background loops in the cog lifecycle, and make scheduled state survive
   reloads when behavior depends on elapsed time.

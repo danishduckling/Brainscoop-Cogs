@@ -2,7 +2,7 @@ import asyncio
 import datetime
 from collections import deque
 from enum import Enum
-from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, Union, cast
+from typing import Any, Deque, Dict, List, Optional, Sequence, Union, cast
 
 import discord
 from discord.ext import tasks
@@ -33,6 +33,7 @@ class MemberUpdateEnum(Enum):
     timeout = "timed_out_until"
     avatar = "guild_avatar"
     flags = "flags"
+    premium_since = "premium_since"
 
     @staticmethod
     def names():
@@ -43,6 +44,7 @@ class MemberUpdateEnum(Enum):
             MemberUpdateEnum.timeout: _("Timeout until"),
             MemberUpdateEnum.avatar: _("Guild Avatar"),
             MemberUpdateEnum.flags: _("Flags"),
+            MemberUpdateEnum.premium_since: _("Premium Since"),
         }
 
     def get_name(self) -> str:
@@ -123,8 +125,16 @@ class EventMixin:
     allowed_mentions: discord.AllowedMentions
     audit_log: Dict[int, Deque[discord.AuditLogEntry]]
 
+    async def save(self, guild: discord.Guild) -> None:
+        async with self.config.guild(guild).all() as all_settings:
+            for key, value in self.settings[guild.id].items():
+                all_settings[key] = value
+
     async def get_event_colour(
-        self, guild: discord.Guild, event_type: str, changed_object: Optional[discord.Role] = None
+        self,
+        guild: discord.Guild,
+        event_type: str,
+        changed_object: Optional[discord.Role] = None,
     ) -> discord.Colour:
         if guild.text_channels:
             cmd_colour = await self.bot.get_embed_colour(guild.text_channels[0])
@@ -159,24 +169,56 @@ class EventMixin:
         return colour
 
     async def is_ignored_channel(
-        self, guild: discord.Guild, channel: Union[discord.abc.GuildChannel, discord.Thread, int]
+        self,
+        guild: discord.Guild,
+        channel: Union[discord.abc.Messageable, discord.abc.GuildChannel, int],
     ) -> bool:
         ignored_channels = self.settings[guild.id]["ignored_channels"]
-        if isinstance(channel, int):
+        if isinstance(channel, (int, discord.PartialMessageable)):
             # This is mainly here because you can have threads parent channel
             # deleted which would make the return of `thread.parent` be `None`.
             # The `thread.parent_id` will always be an `int` and we can use that to check if
             # we should be ignoring the event
+            if isinstance(channel, discord.PartialMessageable):
+                channel = channel.id
             return channel in ignored_channels
         if channel.id in ignored_channels:
             return True
-        if channel.category and channel.category.id in ignored_channels:
+        if isinstance(channel, (discord.CategoryChannel, discord.DMChannel, discord.GroupChannel)):
             return True
+        category: Optional[discord.CategoryChannel] = getattr(channel, "category", None)
+        if category is not None:
+            if category.id in ignored_channels:
+                return True
         if (
             isinstance(channel, discord.Thread)
             and channel.parent
             and channel.parent.id in ignored_channels
         ):
+            return True
+        return False
+
+    async def is_ignored_user(
+        self, guild: discord.Guild, user: Union[discord.User, discord.Member, int]
+    ) -> bool:
+        ignored_users = self.settings[guild.id]["ignored_users"]
+        if isinstance(user, int):
+            logger.debug("Ignored user %s in guild %s", user, guild)
+            return user in ignored_users
+        if user.id in ignored_users:
+            logger.debug("Ignored user %s in guild %s", user, guild)
+            return True
+        return False
+
+    async def is_ignored_mod(
+        self, guild: discord.Guild, user: Union[discord.User, discord.Member, int]
+    ) -> bool:
+        ignored_mods = self.settings[guild.id]["ignored_mods"]
+        if isinstance(user, int):
+            logger.debug("Ignored mod %s in guild %s", user, guild)
+            return user in ignored_mods
+        if user.id in ignored_mods:
+            logger.debug("Ignored mod %s in guild %s", user, guild)
             return True
         return False
 
@@ -192,6 +234,8 @@ class EventMixin:
                 raise RuntimeError("No Modlog set")
         if not channel.permissions_for(guild.me).send_messages:
             raise RuntimeError("No permission to send messages in channel")
+        if not isinstance(channel, discord.TextChannel):
+            raise RuntimeError("Set modlog channel is not valid")
         return channel
 
     @commands.Cog.listener()
@@ -205,7 +249,13 @@ class EventMixin:
             return
         if not self.settings[guild.id]["commands_used"]["enabled"]:
             return
+        if isinstance(ctx.channel, (discord.DMChannel, discord.GroupChannel)):
+            return
         if await self.is_ignored_channel(guild, ctx.channel):
+            return
+        if await self.is_ignored_user(guild, ctx.author):
+            return
+        if await self.is_ignored_mod(guild, ctx.author):
             return
         if guild.me.is_timed_out():
             return
@@ -229,7 +279,7 @@ class EventMixin:
         )
         logger.verbose("on_command name: %s", ctx.command.qualified_name)
         if ctx.interaction:
-            data = ctx.interaction.data
+            data = ctx.interaction.data or {}
             com_id = data.get("id")
             root_command = data.get("name")
             sub_commands = ""
@@ -329,7 +379,7 @@ class EventMixin:
                 colour=await self.get_event_colour(guild, "commands_used"),
                 timestamp=time,
             )
-            embed.add_field(name=_("Channel"), value=message.channel.mention)
+            embed.add_field(name=_("Channel"), value=ctx.channel.mention)
             embed.add_field(name=_("Author"), value=message.author.mention)
             embed.add_field(name=_("Can"), value=str(can_x))
             embed.add_field(name=_("Requires"), value=role)
@@ -349,7 +399,7 @@ class EventMixin:
                 time=message.created_at.strftime("%H:%M:%S"),
                 author=message.author,
                 a_id=message.author.id,
-                channel=message.channel.mention,
+                channel=ctx.channel.mention,
                 com=com_str,
             )
             await channel.send(infomessage[:2000], allowed_mentions=self.allowed_mentions)
@@ -359,6 +409,7 @@ class EventMixin:
         self, payload: discord.RawMessageDeleteEvent, *, check_audit_log: bool = True
     ) -> None:
         # custom name of method used, because this is only supported in Red 3.1+
+
         guild_id = payload.guild_id
         if guild_id is None:
             return
@@ -433,8 +484,9 @@ class EventMixin:
         if message.author.bot and not settings["bots"]:
             # return to ignore bot accounts if enabled
             return
-        if message.content == "" and message.attachments == []:
+        if await self.is_ignored_user(guild, message.author):
             return
+
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["message_delete"]["embed"]
@@ -449,17 +501,22 @@ class EventMixin:
         reason = None
         if channel.permissions_for(guild.me).view_audit_log and check_audit_log:
             action = discord.AuditLogAction.message_delete
-            entry = await self.get_audit_log_entry(guild, message.author, action)
+            entry = await self.get_audit_log_entry(
+                guild, message.author, action, channel_id=message.channel.id
+            )
             perp = getattr(entry, "user", None)
             reason = getattr(entry, "reason", None)
+            if perp is not None:
+                if await self.is_ignored_mod(guild, perp):
+                    return
 
         replying = ""
-        if message.reference and message.reference.resolved:
+        if message.reference and message.reference.resolved is not None:
             if isinstance(message.reference.resolved, discord.Message):
                 ref_author = message.reference.resolved.author
                 ref_jump = message.reference.resolved.jump_url
                 replying = f"[{ref_author}]({ref_jump})"
-            else:
+            elif isinstance(message.reference.resolved, discord.DeletedReferencedMessage):
                 ref_guild = message.reference.resolved.guild_id
                 ref_chan = message.reference.resolved.channel_id
                 ref_msg = message.reference.resolved.id
@@ -478,8 +535,7 @@ class EventMixin:
             )
         else:
             infomessage = _(
-                "{emoji} {time} {perp} deleted a message from "
-                "**{author}** (`{a_id}`) in {channel}"
+                "{emoji} {time} {perp} deleted a message from **{author}** (`{a_id}`) in {channel}"
             ).format(
                 emoji=settings["emoji"],
                 time=discord.utils.format_dt(time),
@@ -505,6 +561,36 @@ class EventMixin:
             if message.attachments:
                 files = "\n".join(f"- {inline(a.filename)}" for a in message.attachments)
                 embed.add_field(name=_("Attachments"), value=files[:1024])
+            if message.stickers:
+                files = ""
+                for sticker in message.stickers:
+                    if sticker.format is discord.StickerFormatType.lottie:
+                        files += f"- {inline(sticker.name)}\n"
+                    else:
+                        files += f"- [{inline(sticker.name)}]({sticker.url})"
+                embed.add_field(name=_("Stickers"), value=files[:1024])
+            if getattr(message, "poll", None) is not None:
+                poll: discord.Poll = cast(discord.Poll, message.poll)
+                poll_info = _("Poll Question: {question}\n").format(question=poll.question)
+                for answer in poll.answers:
+                    poll_info += f"- {answer.text}\n"
+                embed.description = poll_info
+
+            if getattr(message, "message_snapshots", None) is not None:
+                if len(message.message_snapshots) == 1:
+                    ss = message.message_snapshots[0]
+                    if ss.content:
+                        embed.description = ss.content
+                    elif ss.embeds:
+                        embed.description = "\n".join(
+                            f"{e.title}\n{e.description}" for e in ss.embeds
+                        )[:4096]
+                    embed.add_field(name=_("Forwarded Message"), value="True")
+                elif len(message.message_snapshots) > 1:
+                    logger.warning(
+                        "Discord has allowed more than 1 message snapshot and this needs to be updated. Please let TrustyJAID know."
+                    )
+
             if replying:
                 embed.add_field(name=_("Replying to:"), value=replying)
 
@@ -519,7 +605,8 @@ class EventMixin:
         else:
             clean_msg = message.clean_content[: (1990 - len(infomessage))]
             await channel.send(
-                f"{infomessage}\n>>> {clean_msg}", allowed_mentions=self.allowed_mentions
+                f"{infomessage}\n>>> {clean_msg}",
+                allowed_mentions=self.allowed_mentions,
             )
 
     @commands.Cog.listener()
@@ -677,9 +764,7 @@ class EventMixin:
                         invite = await self.bot.fetch_invite(code)
                     except Exception:
                         logger.error("Error getting invite {code}".format(code=code))
-                        invite = None
                         pass
-                    if invite is None:
                         if (data["max_uses"] - data["uses"]) == 1:
                             # The invite link was on its last uses and subsequently
                             # deleted so we're fairly sure this was the one used
@@ -700,10 +785,11 @@ class EventMixin:
         if check_logs and not possible_link:
             action = discord.AuditLogAction.invite_create
             entry = await self.get_audit_log_entry(guild, None, action)
-            if entry:
+            if entry and entry.target is not None:
+                invite: discord.Invite = cast(discord.Invite, entry.target)
                 possible_link = _("https://discord.gg/{code}\nInvited by: {inviter}").format(
-                    code=entry.target.code,
-                    inviter=getattr(entry.target.inviter, "mention", _("Unknown")),
+                    code=invite.code,
+                    inviter=getattr(invite.inviter, "mention", _("Unknown")),
                 )
         return possible_link
 
@@ -715,6 +801,8 @@ class EventMixin:
         if not self.settings[guild.id]["user_join"]["enabled"]:
             return
         if await self.bot.cog_disabled_in_guild(self, guild):
+            return
+        if await self.is_ignored_user(guild, member):
             return
         if guild.me.is_timed_out():
             return
@@ -762,7 +850,7 @@ class EventMixin:
         else:
             time = datetime.datetime.now(datetime.timezone.utc)
             msg = _(
-                "{emoji} {time} **{member}**(`{m_id}`) " "joined the guild. Total members: {users}"
+                "{emoji} {time} **{member}**(`{m_id}`) joined the guild. Total members: {users}"
             ).format(
                 emoji=self.settings[guild.id]["user_join"]["emoji"],
                 time=discord.utils.format_dt(time),
@@ -786,9 +874,9 @@ class EventMixin:
     async def on_member_remove(self, member: discord.Member):
         guild = member.guild
         await asyncio.sleep(5)
-        #if guild.id in self._ban_cache and member.id in self._ban_cache[guild.id]:
+        if guild.id in self._ban_cache and member.id in self._ban_cache[guild.id]:
             # was a ban so we can leave early
-        #    return
+            return
         if guild.id not in self.settings:
             return
         if not self.settings[guild.id]["user_left"]["enabled"]:
@@ -796,6 +884,8 @@ class EventMixin:
         if await self.bot.cog_disabled_in_guild(self, guild):
             return
         if guild.me.is_timed_out():
+            return
+        if await self.is_ignored_user(guild, member):
             return
         try:
             channel = await self.modlog_channel(guild, "user_left")
@@ -830,10 +920,8 @@ class EventMixin:
             if member_time is not None:
                 embed.add_field(name=_("Member since:"), value=member_time)
 
-            if perp and not (guild.id in self._ban_cache and member.id in self._ban_cache[guild.id]):
+            if perp:
                 embed.add_field(name=_("Kicked"), value=perp.mention)
-            if perp and (guild.id in self._ban_cache and member.id in self._ban_cache[guild.id]):
-                embed.add_field(name=_("Banned"), value=perp.mention)
             if reason:
                 embed.add_field(name=_("Reason"), value=str(reason), inline=False)
             embed.set_author(
@@ -857,6 +945,8 @@ class EventMixin:
                 users=len(guild.members),
             )
             if perp:
+                if await self.is_ignored_mod(guild, perp):
+                    return
                 msg = _(
                     "{emoji} {time} **{member}**(`{m_id}`) "
                     "was kicked by {perp}. Total members: {users}"
@@ -871,7 +961,10 @@ class EventMixin:
             await channel.send(msg, allowed_mentions=self.allowed_mentions)
 
     async def get_permission_change(
-        self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel, embed_links: bool
+        self,
+        before: discord.abc.GuildChannel,
+        after: discord.abc.GuildChannel,
+        embed_links: bool,
     ) -> str:
         p_msg = ""
         before_perms = {}
@@ -894,7 +987,7 @@ class EventMixin:
                     guild, before, discord.AuditLogAction.overwrite_delete
                 )
                 perp = getattr(entry, "user", None)
-                reason = getattr(entry, "reason", None)
+                # reason = getattr(entry, "reason", None)
                 if perp:
                     p_msg += _("{name} Removed overwrites:\n").format(name=perp.mention)
                 p_msg += _("{name} Overwrites removed:\n").format(name=name)
@@ -910,7 +1003,7 @@ class EventMixin:
                     guild, before, discord.AuditLogAction.overwrite_update
                 )
                 perp = getattr(entry, "user", None)
-                reason = getattr(entry, "reason", None)
+                #  = getattr(entry, "reason", None)
 
                 if perp:
                     p_msg += _("{name} Updated overwrites:\n").format(name=perp.mention)
@@ -934,7 +1027,7 @@ class EventMixin:
                     guild, before, discord.AuditLogAction.overwrite_update
                 )
                 perp = getattr(entry, "user", None)
-                reason = getattr(entry, "reason", None)
+                # reason = getattr(entry, "reason", None)
                 if perp:
                     p_msg += _("{name} Added overwrites:\n").format(name=perp.mention)
                 p_msg += _("{name} Overwrites added.\n").format(name=name)
@@ -994,6 +1087,8 @@ class EventMixin:
         embed.add_field(name=_("Channel"), value=new_channel.mention)
         embed.add_field(name=_("Type"), value=channel_type)
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             perp_msg = _("by {perp} (`{perp_id}`)").format(perp=perp, perp_id=perp.id)
             embed.add_field(name=_("Created by "), value=perp.mention)
         if reason:
@@ -1058,6 +1153,8 @@ class EventMixin:
         embed.add_field(name=_("Type"), value=channel_type)
 
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             perp_msg = _("by {perp} (`{perp_id}`)").format(perp=perp, perp_id=perp.id)
             embed.add_field(name=_("Deleted by "), value=perp.mention)
         if reason:
@@ -1087,6 +1184,7 @@ class EventMixin:
         guild: discord.Guild,
         target: Union[
             discord.abc.GuildChannel,
+            discord.Thread,
             discord.Member,
             discord.User,
             discord.Role,
@@ -1097,6 +1195,9 @@ class EventMixin:
         action: discord.AuditLogAction,
         *,
         extra: Optional[str] = None,
+        removed_roles: Optional[List[discord.Role]] = None,
+        added_roles: Optional[List[discord.Role]] = None,
+        channel_id: Optional[int] = None,
     ) -> Optional[discord.AuditLogEntry]:
         entry = None
         if isinstance(target, int) or target is None:
@@ -1113,10 +1214,52 @@ class EventMixin:
                 for log in self.audit_log[guild.id]:
                     if log.action != action:
                         continue
-                    if extra is not None:
-                        if getattr(log.after, extra, None) is None:
-                            continue
-                    if target_id == getattr(log.target, "id", None):
+                    if (
+                        datetime.datetime.now(datetime.timezone.utc) - log.created_at
+                    ) > datetime.timedelta(minutes=10):
+                        # ignore audit log actions older than 10 minutes
+                        # to reduce instances of false positives
+                        continue
+                    if channel_id is not None and action is discord.AuditLogAction.message_delete:
+                        ex = getattr(log, "extra", None)
+                        if (
+                            ex is not None
+                            and ex.channel is not None
+                            and ex.channel.id == channel_id
+                        ):
+                            entry = log
+
+                    if extra is not None and getattr(log.after, extra, None) is None:
+                        continue
+                    if log.action is discord.AuditLogAction.member_role_update:
+                        log_before = getattr(log.before, "roles", [])
+                        log_after = getattr(log.after, "roles", [])
+                        log_removed = [r.id for r in set(set(log_before) - set(log_after))]
+                        log_added = [r.id for r in set(set(log_after) - set(log_before))]
+                        if added_roles:
+                            a_roles = [r.id for r in added_roles]
+                            if set(a_roles) == set(log_added):
+                                entry = log
+                                # This entry matches identically
+                                continue
+                            else:
+                                for role in added_roles:
+                                    if role.id in log_added:
+                                        entry = log
+                                        # this may be the correct log entry
+                        if removed_roles:
+                            r_roles = [r.id for r in removed_roles]
+                            if set(r_roles) == set(log_removed):
+                                entry = log
+                                # This entry matches identically
+                                continue
+                            else:
+                                for role in removed_roles:
+                                    if role.id in log_added:
+                                        entry = log
+                                        # this may be the correct log entry
+
+                    if target_id == getattr(log.target, "id", None) and entry is None:
                         logger.trace("Found entry through cache")
                         entry = log
                     if target_id == getattr(log.target, "code", None):
@@ -1125,16 +1268,56 @@ class EventMixin:
 
             if entry is None:
                 async for log in guild.audit_logs(limit=5, action=action):
-                    if extra is not None:
-                        if getattr(log.after, extra, None) is None:
-                            continue
-                    if target_id == getattr(log.target, "id", None):
-                        logger.trace("Found perp through fetch")
+                    if (
+                        datetime.datetime.now(datetime.timezone.utc) - log.created_at
+                    ) > datetime.timedelta(minutes=10):
+                        # ignore audit log actions older than 10 minutes
+                        # to reduce instances of false positives
+                        continue
+                    if channel_id is not None and action is discord.AuditLogAction.message_delete:
+                        ex = getattr(log, "extra", None)
+                        if (
+                            ex is not None
+                            and ex.channel is not None
+                            and ex.channel.id == channel_id
+                        ):
+                            entry = log
+
+                    if extra is not None and getattr(log.after, extra, None) is None:
+                        continue
+                    if log.action is discord.AuditLogAction.member_role_update:
+                        log_before = getattr(log.before, "roles", [])
+                        log_after = getattr(log.after, "roles", [])
+                        log_removed = [r.id for r in set(set(log_before) - set(log_after))]
+                        log_added = [r.id for r in set(set(log_after) - set(log_before))]
+                        if added_roles:
+                            a_roles = [r.id for r in added_roles]
+                            if set(a_roles) == set(log_added):
+                                entry = log
+                                # This entry matches identically
+                            else:
+                                for role in added_roles:
+                                    if role.id in log_added:
+                                        entry = log
+                                        # this may be the correct log entry
+                        if removed_roles:
+                            r_roles = [r.id for r in removed_roles]
+                            if set(r_roles) == set(log_removed):
+                                entry = log
+                                # This entry matches identically
+                            else:
+                                for role in removed_roles:
+                                    if role.id in log_added:
+                                        entry = log
+                                        # this may be the correct log entry
+                    if target_id == getattr(log.target, "id", None) and entry is None:
+                        logger.trace("Found entry through fetch")
                         entry = log
                         break
                     if target_id == getattr(log.target, "code", None):
                         logger.trace("Found invite code entry through fetch")
                         entry = log
+        logger.debug("Returning %s reason", entry.reason if entry is not None else None)
         return entry
 
     @commands.Cog.listener()
@@ -1215,10 +1398,10 @@ class EventMixin:
 
         if before.is_nsfw() != after.is_nsfw():  # type: ignore
             worth_updating = True
-            msg += _("Before ") + f"NSFW {before.is_nsfw()}\n"
-            msg += _("After ") + f"NSFW {after.is_nsfw()}\n"
-            before_text += _("- Age Restricted: {value}").format(value=before.is_nsfw())
-            after_text += _("- Age Restricted: {value}").format(value=after.is_nsfw())
+            msg += _("Before ") + f"NSFW {before.is_nsfw()}\n"  # type: ignore
+            msg += _("After ") + f"NSFW {after.is_nsfw()}\n"  # type: ignore
+            before_text += _("- Age Restricted: {value}").format(value=before.is_nsfw())  # type: ignore
+            after_text += _("- Age Restricted: {value}").format(value=after.is_nsfw())  # type: ignore
             # embed.add_field(name=_("Before ") + "NSFW", value=str(before.is_nsfw()))
             # embed.add_field(name=_("After ") + "NSFW", value=str(after.is_nsfw()))
             entry = await self.get_audit_log_entry(
@@ -1239,6 +1422,8 @@ class EventMixin:
                 embed.add_field(name=_("Permissions"), value=page)
 
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             msg += _("Updated by ") + str(perp) + "\n"
             embed.add_field(name=_("Updated by "), value=perp.mention)
         if reason:
@@ -1280,6 +1465,9 @@ class EventMixin:
         entry = await self.get_audit_log_entry(guild, before, discord.AuditLogAction.role_update)
         perp = getattr(entry, "user", None)
         reason = getattr(entry, "reason", None)
+        if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["role_change"]["embed"]
@@ -1332,16 +1520,30 @@ class EventMixin:
                 cdn_fmt = (
                     "https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72/{codepoint:x}.png"
                 )
-                url = cdn_fmt.format(codepoint=ord(str(before.display_icon)))
-                embed.set_image(url=url)
+                try:
+                    url = cdn_fmt.format(codepoint=ord(str(before.display_icon)))
+                    embed.set_image(url=url)
+                except TypeError:
+                    logger.info(
+                        "Found a role icon %r using multiple emojis %s",
+                        before,
+                        before.display_icon,
+                    )
         if isinstance(after.display_icon, discord.Asset):
             embed.set_thumbnail(url=after.display_icon)
         elif isinstance(after.display_icon, str):
             cdn_fmt = (
                 "https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72/{codepoint:x}.png"
             )
-            url = cdn_fmt.format(codepoint=ord(str(after.display_icon)))
-            embed.set_thumbnail(url=url)
+            try:
+                url = cdn_fmt.format(codepoint=ord(str(after.display_icon)))
+                embed.set_thumbnail(url=url)
+            except TypeError:
+                logger.info(
+                    "Found a role icon %r using multiple emojis %s",
+                    after,
+                    after.display_icon,
+                )
 
         p_msg = await self.get_role_permission_change(before, after)
         if p_msg != "":
@@ -1374,6 +1576,9 @@ class EventMixin:
         entry = await self.get_audit_log_entry(guild, role, discord.AuditLogAction.role_create)
         perp = getattr(entry, "user", None)
         reason = getattr(entry, "reason", None)
+        if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["role_create"]["embed"]
@@ -1423,6 +1628,9 @@ class EventMixin:
         entry = await self.get_audit_log_entry(guild, role, discord.AuditLogAction.role_delete)
         perp = getattr(entry, "user", None)
         reason = getattr(entry, "reason", None)
+        if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["role_delete"]["embed"]
@@ -1459,6 +1667,8 @@ class EventMixin:
         guild = before.guild
         if guild is None:
             return
+        if isinstance(before.channel, (discord.DMChannel, discord.GroupChannel)):
+            return
         if guild.id not in self.settings:
             return
         if await self.bot.cog_disabled_in_guild(self, guild):
@@ -1478,6 +1688,8 @@ class EventMixin:
             return
         if await self.is_ignored_channel(guild, after.channel):
             return
+        if await self.is_ignored_user(guild, after.author):
+            return
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["message_edit"]["embed"]
@@ -1487,12 +1699,12 @@ class EventMixin:
         time = datetime.datetime.now(datetime.timezone.utc)
         fmt = "%H:%M:%S"
         replying = ""
-        if before.reference and before.reference.resolved:
+        if before.reference is not None and before.reference.resolved is not None:
             if isinstance(before.reference.resolved, discord.Message):
                 ref_author = before.reference.resolved.author
                 ref_jump = before.reference.resolved.jump_url
                 replying = f"[{ref_author}]({ref_jump})"
-            else:
+            elif isinstance(before.reference.resolved, discord.DeletedReferencedMessage):
                 ref_guild = before.reference.resolved.guild_id
                 ref_chan = before.reference.resolved.channel_id
                 ref_msg = before.reference.resolved.id
@@ -1601,6 +1813,8 @@ class EventMixin:
             reason = getattr(entry, "reason", None)
 
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             embed.add_field(name=_("Updated by"), value=perp)
         if reason:
             embed.add_field(name=_("Reasons "), value=reason, inline=False)
@@ -1611,7 +1825,10 @@ class EventMixin:
 
     @commands.Cog.listener()
     async def on_guild_emojis_update(
-        self, guild: discord.Guild, before: Sequence[discord.Emoji], after: Sequence[discord.Emoji]
+        self,
+        guild: discord.Guild,
+        before: Sequence[discord.Emoji],
+        after: Sequence[discord.Emoji],
     ) -> None:
         if guild.id not in self.settings:
             return
@@ -1635,10 +1852,10 @@ class EventMixin:
 
         time = datetime.datetime.now(datetime.timezone.utc)
         embed = discord.Embed(
-            description="",
             timestamp=time,
             colour=await self.get_event_colour(guild, "emoji_change"),
         )
+        embed.description = ""
         embed.set_author(name=_("Updated Server Emojis"))
         msg = _("{emoji} {time} Updated Server Emojis").format(
             emoji=self.settings[guild.id]["emoji_change"]["emoji"],
@@ -1660,7 +1877,7 @@ class EventMixin:
             pass
         # changed emojis have their name and/or allowed roles changed while keeping id unchanged
         if added_emoji is not None:
-            to_iter = before + (added_emoji,)
+            to_iter = before + (added_emoji,)  # type: ignore
         else:
             to_iter = before
         changed_emoji = set((e, e.name, tuple(e.roles)) for e in after)
@@ -1744,6 +1961,8 @@ class EventMixin:
                 perp = getattr(entry, "user", None)
                 reason = getattr(entry, "reason", None)
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             embed.add_field(name=_("Updated by "), value=perp.mention)
             msg += _("Updated by ") + str(perp) + "\n"
         if reason:
@@ -1756,7 +1975,10 @@ class EventMixin:
 
     @commands.Cog.listener()
     async def on_voice_state_update(
-        self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
     ) -> None:
         guild = member.guild
         if guild.id not in self.settings:
@@ -1779,6 +2001,8 @@ class EventMixin:
         if before.channel is not None:
             if await self.is_ignored_channel(guild, before.channel):
                 return
+        if await self.is_ignored_user(guild, member):
+            return
         embed_links = (
             channel.permissions_for(guild.me).embed_links
             and self.settings[guild.id]["voice_change"]["embed"]
@@ -1828,7 +2052,7 @@ class EventMixin:
             change_type = "channel"
             if before.channel is None:
                 channel_name = (
-                    f"`{after.channel.name}` ({after.channel.id}) {after.channel.mention}"
+                    f"`{after.channel.name}` ({after.channel.id}) {after.channel.mention}"  # type: ignore # after channel must not be None by this point
                 )
                 chan_msg = _("{member} has joined {after_channel}").format(
                     member=member.mention, after_channel=channel_name
@@ -1867,6 +2091,8 @@ class EventMixin:
                 perp = getattr(entry, "user", None)
                 reason = getattr(entry, "reason", None)
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             embed.add_field(name=_("Updated by"), value=perp.mention)
         if reason:
             msg += _("Reason ") + reason + "\n"
@@ -1888,6 +2114,8 @@ class EventMixin:
         if not self.settings[guild.id]["user_change"]["enabled"]:
             return
         if not self.settings[guild.id]["user_change"]["bots"] and after.bot:
+            return
+        if await self.is_ignored_user(guild, after):
             return
         try:
             channel = await self.modlog_channel(guild, "user_change")
@@ -1927,32 +2155,64 @@ class EventMixin:
                 if attr == "roles":
                     b = set(before.roles)
                     a = set(after.roles)
-                    before_roles = list(b - a)
-                    after_roles = list(a - b)
-                    logger.debug("on_member_update after_roles: %s", after_roles)
-                    if before_roles:
-                        for role in before_roles:
+                    removed_roles = list(b - a)
+                    added_roles = list(a - b)
+                    logger.debug("on_member_update added_roles: %s", added_roles)
+                    perps = set()
+                    reasons = set()
+                    if removed_roles:
+                        for role in removed_roles:
+                            entry = await self.get_audit_log_entry(
+                                guild,
+                                before,
+                                discord.AuditLogAction.member_role_update,
+                                removed_roles=[role],
+                            )
+                            perp = getattr(entry, "user", None)
+                            reason = getattr(entry, "reason", None)
                             msg += _("{author} had the {role} role removed.").format(
                                 author=after.name, role=role.name
                             )
                             embed.description += _(
                                 "{author} had the {role} role removed.\n"
                             ).format(author=after.mention, role=role.mention)
+                            if perp:
+                                perps.add(perp.mention)
+                            if reason:
+                                reasons.add(reason)
                             worth_sending = True
-                    if after_roles:
-                        for role in after_roles:
+
+                    if added_roles:
+                        for role in added_roles:
+                            entry = await self.get_audit_log_entry(
+                                guild,
+                                before,
+                                discord.AuditLogAction.member_role_update,
+                                added_roles=[role],
+                            )
+                            perp = getattr(entry, "user", None)
+                            reason = getattr(entry, "reason", None)
                             msg += _("{author} had the {role} role applied.").format(
                                 author=after.name, role=role.name
                             )
                             embed.description += _(
                                 "{author} had the {role} role applied.\n"
                             ).format(author=after.mention, role=role.mention)
+                            if perp:
+                                perps.add(perp.mention)
+                            if reason:
+                                reasons.add(reason)
                             worth_sending = True
-                    entry = await self.get_audit_log_entry(
-                        guild, before, discord.AuditLogAction.member_role_update
-                    )
-                    perp = getattr(entry, "user", None)
-                    reason = getattr(entry, "reason", None)
+                    if perps:
+                        msg += _("Updated by ") + humanize_list(list(perps)) + "."
+                        embed.add_field(
+                            name=_("Updated by "),
+                            value="\n".join(f"- {p}" for p in perps),
+                        )
+                    if reasons:
+                        reason_str = "\n".join(f"- {r}" for r in reasons)
+                        msg += _("Reason: ") + reason_str
+                        embed.add_field(name=_("Reason: "), value=reason_str)
                 elif attr == "flags":
                     changed_flags = [
                         key.replace("_", " ").title()
@@ -1977,7 +2237,20 @@ class EventMixin:
                         embed.description += _("- {author} removed their guild avatar.\n").format(
                             author=after.mention, after_attr=after_attr
                         )
-
+                elif attr == "premium_since":
+                    worth_sending = True
+                    if after_attr:
+                        since = discord.utils.format_dt(after_attr, "F")
+                        relative = discord.utils.format_dt(after_attr, "R")
+                        embed.description += _(
+                            "- {author} has subscribed to the guild since {since} ({relative})."
+                        ).format(author=after.mention, since=since, relative=relative)
+                    elif before_attr:
+                        since = discord.utils.format_dt(before_attr, "F")
+                        relative = discord.utils.format_dt(before_attr, "R")
+                        embed.description += _(
+                            "- {author} has unsubscribed from the guild. They started {since} ({relative})."
+                        ).format(author=after.mention, since=since, relative=relative)
                 else:
                     entry = await self.get_audit_log_entry(
                         guild, before, discord.AuditLogAction.member_update
@@ -1998,6 +2271,12 @@ class EventMixin:
                     embed.description = _("{author} has updated.").format(author=after.mention)
                     before_text += f"- {update_type.get_name()}: {before_attr}\n"
                     after_text += f"- {update_type.get_name()}: {after_attr}\n"
+                    if perp:
+                        msg += _("Updated by ") + f"{perp}\n"
+                        embed.add_field(name=_("Updated by "), value=perp.mention)
+                    if reason:
+                        msg += _("Reason: ") + f"{reason}\n"
+                        embed.add_field(name=_("Reason"), value=reason, inline=False)
                     # embed.add_field(name=_("Before ") + name, value=str(before_attr)[:1024])
                     # embed.add_field(name=_("After ") + name, value=str(after_attr)[:1024])
         if before_text and after_text:
@@ -2007,12 +2286,7 @@ class EventMixin:
                 embed.add_field(name=_("After"), value=page)
         if not worth_sending:
             return
-        if perp:
-            msg += _("Updated by ") + f"{perp}\n"
-            embed.add_field(name=_("Updated by "), value=perp.mention)
-        if reason:
-            msg += _("Reason: ") + f"{reason}\n"
-            embed.add_field(name=_("Reason"), value=reason, inline=False)
+
         embed.add_field(name=_("Member ID"), value=box(str(after.id)))
         if embed_links:
             await channel.send(embed=embed, allowed_mentions=self.allowed_mentions)
@@ -2168,9 +2442,14 @@ class EventMixin:
             colour=await self.get_event_colour(guild, "invite_deleted"),
             timestamp=invite_time,
         )
-        if getattr(invite, "inviter", None):
+        inviter = getattr(invite, "inviter", None)
+        invite_channel = getattr(invite, "channel", None)
+        if inviter is not None:
             embed.description = _("{author} deleted or used up an invite for {channel}.").format(
-                author=invite.inviter.mention, channel=invite.channel.mention
+                author=inviter.mention,
+                channel=invite_channel.mention
+                if invite_channel is not None
+                else _("Unknown channel"),
             )
         elif guild.widget_enabled and guild.widget_channel:
             embed.description = _("Widget in {channel} invite deleted or used up.").format(
@@ -2201,6 +2480,8 @@ class EventMixin:
                 msg += f"{name} {before_attr}\n"
                 embed.add_field(name=name, value=str(before_attr))
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             perp_str = getattr(perp, "mention", str(perp))
             msg += _("Deleted by") + f" {perp}.\n"
             embed.add_field(name=_("Deleted by"), value=perp_str)
@@ -2254,6 +2535,9 @@ class EventMixin:
         entry = await self.get_audit_log_entry(guild, thread, discord.AuditLogAction.thread_create)
         perp = getattr(entry, "user", None)
         reason = getattr(entry, "reason", None)
+        if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
         if thread.owner:
             owner = thread.owner
         else:
@@ -2333,6 +2617,8 @@ class EventMixin:
         perp_msg = ""
         embed.add_field(name=_("Type"), value=channel_type)
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             perp_msg = _("by {perp} (`{perp_id}`)").format(perp=perp, perp_id=perp.id)
             embed.add_field(name=_("Deleted by "), value=perp.mention)
         if reason:
@@ -2426,16 +2712,20 @@ class EventMixin:
             embed.add_field(name=_("Before"), value="".join(i for i in before_changes))
             embed.add_field(name=_("After"), value="".join(i for i in after_changes))
         if before.archiver_id != after.archiver_id:
-            worth_updating = True
-            member = before.guild.get_member(after.archiver_id)
-            embed.add_field(name=_("Archived by:"), value=f"{member.mention}")
-            entry = await self.get_audit_log_entry(
-                guild, before, discord.AuditLogAction.channel_update
-            )
-            perp = getattr(entry, "user", None)
-            reason = getattr(entry, "reason", None)
+            if after.archiver_id is not None:
+                worth_updating = True
+                member = before.guild.get_member(after.archiver_id)
+                member_mention = member.mention if member is not None else _("Unknown user")
+                embed.add_field(name=_("Archived by:"), value=f"{member_mention}")
+                entry = await self.get_audit_log_entry(
+                    guild, before, discord.AuditLogAction.channel_update
+                )
+                perp = getattr(entry, "user", None)
+                reason = getattr(entry, "reason", None)
 
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             msg += _("Updated by ") + str(perp) + "\n"
             embed.add_field(name=_("Updated by "), value=perp.mention)
         if reason:
@@ -2451,7 +2741,10 @@ class EventMixin:
 
     @commands.Cog.listener()
     async def on_guild_stickers_update(
-        self, guild: discord.Guild, before: Sequence[discord.Emoji], after: Sequence[discord.Emoji]
+        self,
+        guild: discord.Guild,
+        before: Sequence[discord.GuildSticker],
+        after: Sequence[discord.GuildSticker],
     ) -> None:
         if guild.id not in self.settings:
             return
@@ -2475,10 +2768,10 @@ class EventMixin:
 
         time = datetime.datetime.now(datetime.timezone.utc)
         embed = discord.Embed(
-            description="",
             timestamp=time,
             colour=await self.get_event_colour(guild, "stickers_change"),
         )
+        embed.description = ""
         embed.set_author(name=_("Updated Server Stickers"))
         msg = _("{emoji} {time} Updated Server Stickers").format(
             emoji=self.settings[guild.id]["stickers_change"]["emoji"],
@@ -2500,7 +2793,7 @@ class EventMixin:
             pass
         # changed emojis have their name and/or allowed roles changed while keeping id unchanged
         if added_emoji is not None:
-            to_iter = before + (added_emoji,)
+            to_iter = before + (added_emoji,)  # type: ignore
         else:
             to_iter = before
         changed_emoji = set((e, e.name) for e in after)
@@ -2583,6 +2876,8 @@ class EventMixin:
                 perp = getattr(entry, "user", None)
                 reason = getattr(entry, "reason", None)
         if perp:
+            if await self.is_ignored_mod(guild, perp):
+                return
             embed.add_field(name=_("Updated by "), value=perp.mention)
             msg += _("Updated by ") + str(perp) + "\n"
         if reason:

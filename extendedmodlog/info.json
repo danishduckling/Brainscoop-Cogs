@@ -8,6 +8,7 @@
     "end_user_data_statement": "This cog does not persistently store data or metadata about users.",
     "hidden": false,
     "install_msg": "Thanks for installing. Use `[p]modlog` to see the available commands.",
+    "max_bot_version": "0.0.0",
     "min_bot_version": "3.5.0",
     "min_python_version": [
         3,
@@ -15,10 +16,15 @@
         2
     ],
     "name": "ExtendedModLog",
+    "optional_privileged_intents": {
+        "members": "Members intent is recommended to get events related to members joining/leaving the server or receiving and removing roles and other various parameters.",
+        "message_content": "Message content intent is recommended to receive message edit events."
+    },
     "permissions": [
         "embed_links"
     ],
     "required_cogs": {},
+    "required_privileged_intents": {},
     "requirements": [],
     "short": "ExtendedModLog, track changes made in the server.",
     "tags": [

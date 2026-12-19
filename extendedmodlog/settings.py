@@ -32,6 +32,7 @@ inv_settings = {
         "flags": True,
         "emoji": "\N{MAN}\N{ZERO WIDTH JOINER}\N{WRENCH}",
         "embed": True,
+        "premium_since": True,
     },
     "role_change": {
         "enabled": False,
@@ -162,5 +163,7 @@ inv_settings = {
         "embed": True,
     },
     "ignored_channels": [],
+    "ignored_users": [],
+    "ignored_mods": [],
     "invite_links": {},
 }
