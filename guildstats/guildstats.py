@@ -3903,12 +3903,23 @@ class GuildStats(commands.Cog):
             tickfont={"color": "#8794AE", "size": 20},
         )
 
-        graphic_bytes: bytes = fig.to_image(
-            format="png",
-            width=1840 if size is None else size[0],
-            height=621 if size is None else size[1],
-            scale=1,
-        )
+        try:
+            graphic_bytes: bytes = fig.to_image(
+                format="png",
+                width=1840 if size is None else size[0],
+                height=621 if size is None else size[1],
+                scale=1,
+            )
+        except RuntimeError as error:
+            if "Kaleido" not in str(error):
+                raise
+            raise commands.UserFeedbackCheckFailure(
+                _(
+                    "GuildStats cannot export charts because Plotly and Kaleido are incompatible "
+                    "or Kaleido is missing. Ask the bot owner to run "
+                    '`[p]pipinstall "plotly<6.1"` and then `[p]reload guildstats`.',
+                ),
+            ) from error
         image = Image.open(io.BytesIO(graphic_bytes))
         if size is None:
             img.paste(image, (50, 301, 1890, 922), mask=image.split()[3])

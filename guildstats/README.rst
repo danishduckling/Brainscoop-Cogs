@@ -130,6 +130,11 @@ This copy removes the runtime dependency on the separate ``AAA3A_utils`` cog
 repository. Red installs the remaining Python requirements from this cog's
 metadata.
 
+If GuildStats reports that Plotly and Kaleido are incompatible, the bot owner
+must run ``[p]pipinstall "plotly<6.1"`` and then
+``[p]reload guildstats``. GuildStats pins that Plotly line because its bundled
+image exporter uses ``kaleido==0.1.0``.
+
 --------
 Credits:
 --------

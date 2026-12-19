@@ -97,6 +97,21 @@ class GuildStatsView(discord.ui.View):
             return False
         return True
 
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        if isinstance(error, commands.UserFeedbackCheckFailure):
+            message = str(error)
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+            return
+        await super().on_error(interaction, error, item)
+
     async def on_timeout(self) -> None:
         for child in self.children:
             child: discord.ui.Item

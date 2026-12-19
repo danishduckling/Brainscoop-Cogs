@@ -13,7 +13,7 @@
         "categories",
         "channel"
     ],
-    "requirements": ["pillow", "plotly", "pandas", "kaleido==0.1.0", "fonttools"],
+    "requirements": ["pillow", "plotly<6.1", "pandas", "kaleido==0.1.0", "fonttools"],
     "min_bot_version": "3.5.3",
     "min_python_version": [3, 10, 0],
     "end_user_data_statement": "This cog does not persistently store data or metadata about users."
