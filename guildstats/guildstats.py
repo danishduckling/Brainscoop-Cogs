@@ -205,7 +205,7 @@ class GuildStats(commands.Cog):
         self.font_path: Path = bundled_data_path(self) / "NotoSans[wdth,wght].ttf"
         self.bold_font_path: Path = self.font_path
         self.font: dict[int, ImageFont.ImageFont] = {
-            size: _load_font(self.font_path, size, "Regular")
+            size: _load_font(self.font_path, size, "Medium")
             for size in (28, 30, 36, 40, 54)
         }
         self.bold_font: dict[int, ImageFont.ImageFont] = {
@@ -3746,6 +3746,7 @@ class GuildStats(commands.Cog):
                 "color": "#E8EEFF",
                 "family": "Noto Sans, sans-serif",
                 "size": 27,
+                "weight": 600,
             },
             margin={"l": 35, "r": 35, "t": 82, "b": 35},
             bargap=0.28,
@@ -3968,7 +3969,11 @@ class GuildStats(commands.Cog):
                         hole=0.62,
                         textfont_size=21,
                         textposition="inside",
-                        textfont={"color": "#E8EEFF", "family": "Noto Sans, sans-serif"},
+                        textfont={
+                            "color": "#E8EEFF",
+                            "family": "Noto Sans, sans-serif",
+                            "weight": 600,
+                        },
                         textinfo="percent+label",
                         marker={
                             "colors": [
