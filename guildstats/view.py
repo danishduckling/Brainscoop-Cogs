@@ -201,14 +201,16 @@ class GuildStatsView(discord.ui.View):
         custom_id="close_page",
     )
     async def close_page(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        try:
-            await interaction.response.defer()
-        except discord.errors.NotFound:
-            pass
+        await interaction.response.defer()
         self.stop()
         self.cog.views.pop(self._message, None)
         try:
             await self._message.delete()
-        except discord.NotFound:
+        except (discord.Forbidden, discord.NotFound):
             pass
+        if self.ctx.interaction is None:
+            try:
+                await self.ctx.message.delete()
+            except (discord.Forbidden, discord.NotFound):
+                pass
         self._ready.set()
