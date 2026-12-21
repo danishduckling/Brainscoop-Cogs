@@ -140,8 +140,9 @@ GuildStats requires Plotly 6.1 or newer and Kaleido 1 or newer for chart export.
 If either package is missing, the bot owner can install the current exporter
 with ``[p]pipinstall "kaleido>=1"``. Kaleido 1 requires Chrome or Chromium on
 the bot host; after installing the packages or browser, run
-``[p]reload guildstats``. Top, weekly, and monthly leaderboards render their
-charts directly with Pillow when the external image exporter is unavailable.
+``[p]reload guildstats``. Charts automatically fall back to the bundled
+Pillow-based renderer when the external image exporter or browser is unavailable,
+including charts opened from member, role, channel, and guild stats cards.
 
 --------
 Credits:

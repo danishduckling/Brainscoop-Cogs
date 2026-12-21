@@ -151,9 +151,8 @@ class GuildStatsView(discord.ui.View):
             await interaction.response.send_message(_("This view is closed."), ephemeral=True)
             return
         await interaction.response.defer(thinking=False)  # thinking=True
-        self.graphic_mode: bool = not self.graphic_mode
-        self.change_mode.label = "Stats" if self.graphic_mode else "Chart"
-        if self.graphic_mode:
+        graphic_mode = not self.graphic_mode
+        if graphic_mode:
             file: discord.File = await self.cog.generate_graphic(
                 self._object,
                 members_type=self.members_type,
@@ -166,6 +165,8 @@ class GuildStatsView(discord.ui.View):
                 show_graphic=self.show_graphic_in_main,
                 to_file=True,
             )
+        self.graphic_mode = graphic_mode
+        self.change_mode.label = "Stats" if self.graphic_mode else "Chart"
         # try:
         #     await interaction.delete_original_response()
         # except discord.HTTPException:

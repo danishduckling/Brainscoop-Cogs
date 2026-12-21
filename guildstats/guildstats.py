@@ -2,6 +2,7 @@ import asyncio
 import datetime as dt
 import functools
 import io
+import logging
 import typing
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -24,12 +25,10 @@ if typing.TYPE_CHECKING:
 
 try:
     import plotly.graph_objects as _go
-except ImportError as error:
+except ImportError:
     go = None
-    PLOTLY_IMPORT_ERROR: ImportError | None = error
 else:
     go = _go
-    PLOTLY_IMPORT_ERROR = None
 
 # Credits:
 # General repo credits.
@@ -48,6 +47,8 @@ CHART_COLORS = {
     "voice": "#2DD4BF",
     "contributors": "#94A3B8",
 }
+
+log = logging.getLogger("red.brainscoop-cogs.guildstats")
 
 
 def _format_interval(start: dt.datetime, end: dt.datetime) -> str:
@@ -3764,7 +3765,7 @@ class GuildStats(commands.Cog):
         _object: discord.Guild,
         data: dict,
         size: tuple[int, int],
-    ) -> Image.Image | None:
+    ) -> Image.Image:
         for key in (
             "top_messages_members",
             "top_messages_channels",
@@ -3777,7 +3778,7 @@ class GuildStats(commands.Cog):
                 break
         else:
             return self._generate_series_graphic_fallback(data, size)
-        if not values:
+        if not values or sum(values.values()) <= 0:
             return Image.new("RGBA", size, (32, 34, 37, 0))
 
         image = Image.new("RGBA", size, (32, 34, 37, 0))
@@ -3949,6 +3950,46 @@ class GuildStats(commands.Cog):
         )
         return image
 
+    def _generate_graphic_fallback(
+        self,
+        _object: discord.Member
+        | discord.Role
+        | discord.Guild
+        | discord.CategoryChannel
+        | discord.TextChannel
+        | discord.VoiceChannel,
+        data: dict,
+        size: tuple[int, int],
+    ) -> Image.Image:
+        if isinstance(_object, discord.Guild):
+            return self._generate_leaderboard_graphic_fallback(_object, data, size)
+        return self._generate_series_graphic_fallback(data, size)
+
+    def _generate_graphic_label(
+        self,
+        _object: discord.Member
+        | discord.Role
+        | discord.Guild
+        | discord.CategoryChannel
+        | discord.TextChannel
+        | discord.VoiceChannel,
+        key: str,
+        label: int | str,
+    ) -> str:
+        if not key.startswith("top") or not isinstance(_object, discord.Guild):
+            return self.remove_unprintable_characters(str(label))
+        if not isinstance(label, int):
+            return str(label)
+        if key.endswith("members"):
+            member = _object.get_member(label)
+            return self.get_member_display(member) if member is not None else str(label)
+        channel = _object.get_channel(label)
+        return (
+            self.remove_unprintable_characters(channel.name)
+            if channel is not None
+            else str(label)
+        )
+
     def _generate_graphic(
         self,
         _object: discord.Member
@@ -3976,14 +4017,6 @@ class GuildStats(commands.Cog):
         default_state: bool,
         first_loading_time: dt.datetime,
     ) -> Image.Image | discord.File:
-        if go is None:
-            raise commands.UserFeedbackCheckFailure(
-                _(
-                    "GuildStats cannot render charts because Plotly is unavailable. Ask the "
-                    'bot owner to run `[p]pipinstall "plotly>=6.1"` and then '
-                    "`[p]reload guildstats`.",
-                ),
-            ) from PLOTLY_IMPORT_ERROR
         if isinstance(_object, tuple):
             _object = _object[0]
         draw: ImageDraw.ImageDraw = ImageDraw.Draw(img)
@@ -3998,21 +4031,24 @@ class GuildStats(commands.Cog):
         else:
             draw.rounded_rectangle((0, 0, size[0], size[1]), radius=15, fill=(32, 34, 37))
 
-        fig = go.Figure()
-        fig.update_layout(
-            template="none",
-            paper_bgcolor="rgba(0,0,0,0)",  # Transparent background.
-            plot_bgcolor="rgba(0,0,0,0)",  # Transparent background.
-            font={
-                "color": "#E8EEFF",
-                "family": "Noto Sans, sans-serif",
-                "size": 27,
-                "weight": 600,
-            },
-            margin={"l": 35, "r": 35, "t": 82, "b": 35},
-            bargap=0.28,
-            yaxis2={"overlaying": "y", "side": "right"},
-        )
+        plotly_go = go
+        fig = None
+        if plotly_go is not None:
+            fig = plotly_go.Figure()
+            fig.update_layout(
+                template="none",
+                paper_bgcolor="rgba(0,0,0,0)",  # Transparent background.
+                plot_bgcolor="rgba(0,0,0,0)",  # Transparent background.
+                font={
+                    "color": "#E8EEFF",
+                    "family": "Noto Sans, sans-serif",
+                    "size": 27,
+                    "weight": 600,
+                },
+                margin={"l": 35, "r": 35, "t": 82, "b": 35},
+                bargap=0.28,
+                yaxis2={"overlaying": "y", "side": "right"},
+            )
         x = list(range(-30, 1))
         if data["graphic"].get("contributors") is not None:
             if size is None:
@@ -4056,18 +4092,19 @@ class GuildStats(commands.Cog):
                     font=self.bold_font[30],
                 )
             y3 = list(data["graphic"]["contributors"].values()) + [0]
-            fig.add_trace(
-                go.Bar(
-                    x=x,
-                    y=y3,
-                    name=_("Contributors"),
-                    showlegend=False,
-                    marker={
-                        "color": CHART_COLORS["contributors"],
-                        "line": {"color": "rgba(226,232,240,0.45)", "width": 1},
-                    },
-                ),
-            )
+            if fig is not None and plotly_go is not None:
+                fig.add_trace(
+                    plotly_go.Bar(
+                        x=x,
+                        y=y3,
+                        name=_("Contributors"),
+                        showlegend=False,
+                        marker={
+                            "color": CHART_COLORS["contributors"],
+                            "line": {"color": "rgba(226,232,240,0.45)", "width": 1},
+                        },
+                    ),
+                )
         if data["graphic"].get("voice") is not None:
             if size is None:
                 draw.ellipse(
@@ -4124,19 +4161,20 @@ class GuildStats(commands.Cog):
             #         showlegend=False,
             #     )
             # )
-            fig.add_trace(
-                go.Scatter(
-                    x=x,
-                    y=y2,
-                    line_color=CHART_COLORS["voice"],
-                    name=_("Voice"),
-                    showlegend=False,
-                    line={"width": 10, "shape": "spline", "smoothing": 0.8},
-                    fill="tozeroy",
-                    fillcolor="rgba(45,212,191,0.14)",
-                    # yaxis="y2"
-                ),
-            )
+            if fig is not None and plotly_go is not None:
+                fig.add_trace(
+                    plotly_go.Scatter(
+                        x=x,
+                        y=y2,
+                        line_color=CHART_COLORS["voice"],
+                        name=_("Voice"),
+                        showlegend=False,
+                        line={"width": 10, "shape": "spline", "smoothing": 0.8},
+                        fill="tozeroy",
+                        fillcolor="rgba(45,212,191,0.14)",
+                        # yaxis="y2"
+                    ),
+                )
         if data["graphic"].get("messages") is not None:
             if size is None:
                 draw.ellipse(
@@ -4189,18 +4227,19 @@ class GuildStats(commands.Cog):
             #         line={"width": 15},
             #     )
             # )
-            fig.add_trace(
-                go.Scatter(
-                    x=x,
-                    y=y1,
-                    line_color=CHART_COLORS["messages"],
-                    name=_("Messages"),
-                    showlegend=False,
-                    line={"width": 10, "shape": "spline", "smoothing": 0.8},
-                    fill="tozeroy",
-                    fillcolor="rgba(96,165,250,0.14)",
-                ),
-            )
+            if fig is not None and plotly_go is not None:
+                fig.add_trace(
+                    plotly_go.Scatter(
+                        x=x,
+                        y=y1,
+                        line_color=CHART_COLORS["messages"],
+                        name=_("Messages"),
+                        showlegend=False,
+                        line={"width": 10, "shape": "spline", "smoothing": 0.8},
+                        fill="tozeroy",
+                        fillcolor="rgba(96,165,250,0.14)",
+                    ),
+                )
         for key in (
             "activities",
             "top_messages_members",
@@ -4209,21 +4248,15 @@ class GuildStats(commands.Cog):
             "top_voice_channels",
             "top_members",
         ):
-            if data["graphic"].get(key) is not None:
+            if (
+                fig is not None
+                and plotly_go is not None
+                and data["graphic"].get(key) is not None
+            ):
                 fig.add_trace(
-                    go.Pie(
+                    plotly_go.Pie(
                         labels=[
-                            (
-                                self.remove_unprintable_characters(label)
-                                if key.split("_")[0] != "top"
-                                else (
-                                    self.get_member_display(_object.get_member(label))
-                                    if key.split("_")[-1] == "members"
-                                    else self.remove_unprintable_characters(
-                                        _object.get_channel(label).name,
-                                    )
-                                )
-                            )[:20]
+                            self._generate_graphic_label(_object, key, label)[:20]
                             for label in data["graphic"][key]
                         ],
                         values=list(data["graphic"][key].values()),
@@ -4251,20 +4284,21 @@ class GuildStats(commands.Cog):
                     ),
                 )
         # fig.update_traces(mode="lines")
-        fig.update_xaxes(
-            type="category",
-            tickvals=x,
-            showgrid=False,
-            zeroline=False,
-            tickfont={"color": "#8794AE", "size": 20},
-        )
-        fig.update_yaxes(
-            showgrid=True,
-            gridcolor="rgba(135,148,174,0.13)",
-            gridwidth=1,
-            zeroline=False,
-            tickfont={"color": "#8794AE", "size": 20},
-        )
+        if fig is not None:
+            fig.update_xaxes(
+                type="category",
+                tickvals=x,
+                showgrid=False,
+                zeroline=False,
+                tickfont={"color": "#8794AE", "size": 20},
+            )
+            fig.update_yaxes(
+                showgrid=True,
+                gridcolor="rgba(135,148,174,0.13)",
+                gridwidth=1,
+                zeroline=False,
+                tickfont={"color": "#8794AE", "size": 20},
+            )
 
         fallback_image = None
         leaderboard_key = next(
@@ -4281,8 +4315,14 @@ class GuildStats(commands.Cog):
             ),
             None,
         )
-        if isinstance(_object, discord.Guild) and leaderboard_key is not None:
-            fallback_image = self._generate_leaderboard_graphic_fallback(
+        if fig is None:
+            fallback_image = self._generate_graphic_fallback(
+                _object,
+                data,
+                size or (1840, 621),
+            )
+        elif isinstance(_object, discord.Guild) and leaderboard_key is not None:
+            fallback_image = self._generate_graphic_fallback(
                 _object,
                 data,
                 size or (1840, 621),
@@ -4291,6 +4331,8 @@ class GuildStats(commands.Cog):
         if fallback_image is not None:
             image = fallback_image
         else:
+            if fig is None:
+                raise RuntimeError("GuildStats chart figure was not created.")
             try:
                 graphic_bytes: bytes = fig.to_image(
                     format="png",
@@ -4298,24 +4340,16 @@ class GuildStats(commands.Cog):
                     height=621 if size is None else size[1],
                     scale=2,
                 )
-            except (ImportError, RuntimeError) as error:
-                image = (
-                    self._generate_leaderboard_graphic_fallback(
-                        _object,
-                        data,
-                        size or (1840, 621),
-                    )
-                    if isinstance(_object, discord.Guild)
-                    else None
+            except Exception:
+                log.warning(
+                    "GuildStats chart export failed; rendering with the Pillow fallback.",
+                    exc_info=True,
                 )
-                if image is None:
-                    raise commands.UserFeedbackCheckFailure(
-                        _(
-                            "GuildStats could not export this chart. It is using the "
-                            "Kaleido/Choreographer exporter, which is unavailable or "
-                            "incompatible on this host.",
-                        ),
-                    ) from error
+                image = self._generate_graphic_fallback(
+                    _object,
+                    data,
+                    size or (1840, 621),
+                )
             else:
                 image = Image.open(io.BytesIO(graphic_bytes)).resize(
                     (1840, 621) if size is None else size,
