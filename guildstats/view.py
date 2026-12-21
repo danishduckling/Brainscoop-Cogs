@@ -204,13 +204,17 @@ class GuildStatsView(discord.ui.View):
         await interaction.response.defer()
         self.stop()
         self.cog.views.pop(self._message, None)
+        message = interaction.message or self._message
         try:
-            await self._message.delete()
-        except (discord.Forbidden, discord.NotFound):
-            pass
-        if self.ctx.interaction is None:
+            await message.delete()
+        except discord.HTTPException:
+            try:
+                await message.edit(content=_("Closed."), attachments=[], view=None)
+            except discord.HTTPException:
+                pass
+        if getattr(self.ctx, "interaction", None) is None:
             try:
                 await self.ctx.message.delete()
-            except (discord.Forbidden, discord.NotFound):
+            except discord.HTTPException:
                 pass
         self._ready.set()

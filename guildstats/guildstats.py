@@ -371,8 +371,12 @@ class GuildStats(commands.Cog):
 
     async def cog_unload(self) -> None:
         self.save_to_config_loop.cancel()
-        for view in self.views.values():
+        for message, view in self.views.copy().items():
             view.stop()
+            try:
+                await message.edit(view=None)
+            except discord.HTTPException:
+                pass
         self.views.clear()
         cache = self.cache.copy()
         for guild in cache:
