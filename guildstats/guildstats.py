@@ -4266,39 +4266,61 @@ class GuildStats(commands.Cog):
             tickfont={"color": "#8794AE", "size": 20},
         )
 
-        try:
-            graphic_bytes: bytes = fig.to_image(
-                format="png",
-                width=1840 if size is None else size[0],
-                height=621 if size is None else size[1],
-                scale=2,
-            )
-        except RuntimeError as error:
-            image = (
-                self._generate_leaderboard_graphic_fallback(
-                    _object,
-                    data,
-                    size or (1840, 621),
+        fallback_image = None
+        leaderboard_key = next(
+            (
+                key
+                for key in (
+                    "top_messages_members",
+                    "top_messages_channels",
+                    "top_voice_members",
+                    "top_voice_channels",
+                    "top_members",
                 )
-                if isinstance(_object, discord.Guild)
-                else None
+                if data["graphic"].get(key) is not None
+            ),
+            None,
+        )
+        if isinstance(_object, discord.Guild) and leaderboard_key is not None:
+            fallback_image = self._generate_leaderboard_graphic_fallback(
+                _object,
+                data,
+                size or (1840, 621),
             )
-            if image is None:
-                if "Kaleido" not in str(error) and "Chrome" not in str(error):
-                    raise
-                raise commands.UserFeedbackCheckFailure(
-                    _(
-                        "GuildStats cannot export charts because Plotly and Kaleido are "
-                        "incompatible, Kaleido is missing, or Chrome is unavailable. Ask the "
-                        'bot owner to run `[p]pipinstall "kaleido>=1"`, ensure Chrome is installed '
-                        "on the bot host, and then run `[p]reload guildstats`.",
-                    ),
-                ) from error
+
+        if fallback_image is not None:
+            image = fallback_image
         else:
-            image = Image.open(io.BytesIO(graphic_bytes)).resize(
-                (1840, 621) if size is None else size,
-                Image.Resampling.LANCZOS,
-            )
+            try:
+                graphic_bytes: bytes = fig.to_image(
+                    format="png",
+                    width=1840 if size is None else size[0],
+                    height=621 if size is None else size[1],
+                    scale=2,
+                )
+            except (ImportError, RuntimeError) as error:
+                image = (
+                    self._generate_leaderboard_graphic_fallback(
+                        _object,
+                        data,
+                        size or (1840, 621),
+                    )
+                    if isinstance(_object, discord.Guild)
+                    else None
+                )
+                if image is None:
+                    raise commands.UserFeedbackCheckFailure(
+                        _(
+                            "GuildStats could not export this chart. It is using the "
+                            "Kaleido/Choreographer exporter, which is unavailable or "
+                            "incompatible on this host.",
+                        ),
+                    ) from error
+            else:
+                image = Image.open(io.BytesIO(graphic_bytes)).resize(
+                    (1840, 621) if size is None else size,
+                    Image.Resampling.LANCZOS,
+                )
         if size is None:
             img.paste(image, (50, 301, 1890, 922), mask=image.split()[3])
         else:
