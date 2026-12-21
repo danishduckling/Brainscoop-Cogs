@@ -3,6 +3,7 @@ import datetime as dt
 import functools
 import io
 import typing
+import xml.etree.ElementTree as ET
 from collections import Counter
 from copy import deepcopy
 
@@ -29,15 +30,6 @@ except ImportError as error:
 else:
     go = _go
     PLOTLY_IMPORT_ERROR = None
-
-try:
-    from cairosvg import svg2png as _svg2png
-except (ImportError, OSError) as error:
-    svg2png = None
-    CAIROSVG_IMPORT_ERROR: ImportError | OSError | None = error
-else:
-    svg2png = _svg2png
-    CAIROSVG_IMPORT_ERROR = None
 
 # Credits:
 # General repo credits.
@@ -89,21 +81,110 @@ class SvgIconRegistry:
         self.cache: dict[str, bytes] = {}
 
     def __getitem__(self, name: str) -> io.BytesIO:
-        if svg2png is None:
-            raise commands.UserFeedbackCheckFailure(
-                _(
-                    "GuildStats cannot load its SVG icons because CairoSVG is unavailable. "
-                    'Ask the bot owner to run `[p]pipinstall cairosvg` and then '
-                    "`[p]reload guildstats`.",
-                ),
-            ) from CAIROSVG_IMPORT_ERROR
         if name not in self.cache:
-            self.cache[name] = svg2png(
-                url=str(self.paths[name]),
-                output_width=560,
-                output_height=560,
-            )
+            try:
+                self.cache[name] = self._render(self.paths[name]).getvalue()
+            except (ET.ParseError, OSError, ValueError) as error:
+                raise commands.UserFeedbackCheckFailure(
+                    _(
+                        "GuildStats could not render its bundled SVG icon `{name}`. "
+                        "Update or reinstall the guildstats cog and reload it.",
+                    ).format(name=name),
+                ) from error
         return io.BytesIO(self.cache[name])
+
+    @staticmethod
+    def _render(path: "Path") -> io.BytesIO:
+        root = ET.parse(path).getroot()
+        view_box = [float(value) for value in root.attrib["viewBox"].split()]
+        if len(view_box) != 4 or view_box[2] <= 0 or view_box[3] <= 0:
+            raise ValueError("Invalid SVG viewBox")
+
+        size = 560
+        scale_x = size / view_box[2]
+        scale_y = size / view_box[3]
+        image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+
+        def number(element: ET.Element, attribute: str, default: float = 0) -> float:
+            return float(element.attrib.get(attribute, default))
+
+        def box(element: ET.Element) -> tuple[float, float, float, float]:
+            x = (number(element, "x") - view_box[0]) * scale_x
+            y = (number(element, "y") - view_box[1]) * scale_y
+            return (
+                x,
+                y,
+                x + number(element, "width") * scale_x,
+                y + number(element, "height") * scale_y,
+            )
+
+        def color(element: ET.Element, attribute: str) -> str | None:
+            value = element.attrib.get(attribute)
+            return None if value in (None, "none") else value
+
+        def line_width(element: ET.Element) -> int:
+            return max(1, round(number(element, "stroke-width", 1) * scale_x))
+
+        for element in root:
+            tag = element.tag.rsplit("}", 1)[-1]
+            fill = color(element, "fill")
+            stroke = color(element, "stroke")
+            width = line_width(element)
+            if tag == "rect":
+                draw.rounded_rectangle(
+                    box(element),
+                    radius=number(element, "rx") * scale_x,
+                    fill=fill,
+                    outline=stroke,
+                    width=width,
+                )
+            elif tag == "circle":
+                cx = (number(element, "cx") - view_box[0]) * scale_x
+                cy = (number(element, "cy") - view_box[1]) * scale_y
+                radius = number(element, "r") * scale_x
+                draw.ellipse(
+                    (cx - radius, cy - radius, cx + radius, cy + radius),
+                    fill=fill,
+                    outline=stroke,
+                    width=width,
+                )
+            elif tag in ("line", "polyline", "polygon"):
+                if tag == "line":
+                    points = [
+                        (number(element, "x1"), number(element, "y1")),
+                        (number(element, "x2"), number(element, "y2")),
+                    ]
+                else:
+                    points = [
+                        tuple(float(value) for value in pair.split(","))
+                        for pair in element.attrib["points"].split()
+                    ]
+                scaled_points = [
+                    (
+                        (x - view_box[0]) * scale_x,
+                        (y - view_box[1]) * scale_y,
+                    )
+                    for x, y in points
+                ]
+                if tag == "polygon" and fill is not None:
+                    draw.polygon(scaled_points, fill=fill)
+                if stroke is not None:
+                    draw.line(scaled_points, fill=stroke, width=width, joint="curve")
+                if tag == "polygon" and stroke is not None:
+                    draw.line(
+                        scaled_points + [scaled_points[0]],
+                        fill=stroke,
+                        width=width,
+                        joint="curve",
+                    )
+            else:
+                raise ValueError(f"Unsupported SVG element: {tag}")
+
+        buffer = io.BytesIO()
+        image.save(buffer, format="png", optimize=True)
+        buffer.seek(0)
+        return buffer
 
 
 def _color_mask(image: Image.Image, color: tuple[int, int, int]) -> Image.Image:

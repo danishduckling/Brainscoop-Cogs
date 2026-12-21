@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect x="2" y="2" width="60" height="60" rx="14" fill="#172235" stroke="#3B4A60" stroke-width="2"/>
-  <path d="M13 26h10l13-10v32L23 38H13Z" fill="none" stroke="#DBEAFE" stroke-width="3" stroke-linejoin="round"/>
-  <path d="M43 24c5 5 5 11 0 16M49 18c9 8 9 20 0 28" fill="none" stroke="#2DD4BF" stroke-width="3" stroke-linecap="round"/>
+  <polygon points="13,26 23,26 36,16 36,48 23,38 13,38" fill="none" stroke="#DBEAFE" stroke-width="3"/>
+  <polyline points="43,24 46,28 47,32 46,36 43,40" fill="none" stroke="#2DD4BF" stroke-width="3"/>
+  <polyline points="49,18 54,25 56,32 54,39 49,46" fill="none" stroke="#2DD4BF" stroke-width="3"/>
 </svg>

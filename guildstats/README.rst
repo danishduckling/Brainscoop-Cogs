@@ -129,10 +129,12 @@ Install and load the locally maintained cog:
     [p]load guildstats
 
 This copy removes the runtime dependency on the separate ``AAA3A_utils`` cog
-repository. Red installs Plotly, Kaleido, CairoSVG, Pillow, pandas, and fonttools
-from this cog's metadata during installation. Administrators should not need to
-run ``pipinstall`` unless Downloader was blocked from installing a dependency.
-Missing chart or SVG dependencies produce an actionable message when used.
+repository. Red installs Plotly, Kaleido, Pillow, pandas, and fonttools from this
+cog's metadata during installation. SVG icons are rasterized by the bundled
+Pillow-based renderer, so they require no CairoSVG or native Cairo library.
+Administrators should not need to run ``pipinstall`` unless Downloader was
+blocked from installing a dependency. Missing chart dependencies produce an
+actionable message when used.
 
 GuildStats requires Plotly 6.1 or newer and Kaleido 1 or newer for chart export.
 If either package is missing, the bot owner can install the current exporter
