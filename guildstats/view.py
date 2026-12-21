@@ -1,5 +1,6 @@
 import asyncio
 import typing
+import uuid
 
 import discord
 
@@ -65,8 +66,13 @@ class GuildStatsView(discord.ui.View):
         self.graphic_mode: bool = graphic_mode
 
         self.change_mode.label = "Stats" if graphic_mode else "Chart"
+        component_id = uuid.uuid4().hex
+        self.change_mode.custom_id = f"guildstats:mode:{component_id}"
+        self.reload_page.custom_id = f"guildstats:refresh:{component_id}"
+        self.close_page.custom_id = f"guildstats:close:{component_id}"
         self._message: discord.Message = None
         self._ready: asyncio.Event = asyncio.Event()
+        self._closed = False
 
     async def start(self, ctx: commands.Context) -> discord.Message:
         self.ctx: commands.Context = ctx
@@ -141,6 +147,9 @@ class GuildStatsView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button,
     ) -> None:
+        if self._closed:
+            await interaction.response.send_message(_("This view is closed."), ephemeral=True)
+            return
         await interaction.response.defer(thinking=False)  # thinking=True
         self.graphic_mode: bool = not self.graphic_mode
         self.change_mode.label = "Stats" if self.graphic_mode else "Chart"
@@ -174,6 +183,9 @@ class GuildStatsView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button,
     ) -> None:
+        if self._closed:
+            await interaction.response.send_message(_("This view is closed."), ephemeral=True)
+            return
         await interaction.response.defer(thinking=False)  # thinking=True
         if self.graphic_mode:
             file: discord.File = await self.cog.generate_graphic(
@@ -201,6 +213,10 @@ class GuildStatsView(discord.ui.View):
         custom_id="close_page",
     )
     async def close_page(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self._closed:
+            await interaction.response.send_message(_("This view is closed."), ephemeral=True)
+            return
+        self._closed = True
         await interaction.response.defer()
         self.stop()
         self.cog.views.pop(self._message, None)
