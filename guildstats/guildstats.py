@@ -3770,12 +3770,13 @@ class GuildStats(commands.Cog):
             "top_messages_channels",
             "top_voice_members",
             "top_voice_channels",
+            "top_members",
         ):
             if data["graphic"].get(key) is not None:
                 values = data["graphic"][key]
                 break
         else:
-            return None
+            return self._generate_series_graphic_fallback(data, size)
         if not values:
             return Image.new("RGBA", size, (32, 34, 37, 0))
 
@@ -3854,6 +3855,98 @@ class GuildStats(commands.Cog):
                 fill=(135, 148, 174, 255),
                 font=self.font[28],
             )
+        return image
+
+    def _generate_series_graphic_fallback(
+        self,
+        data: dict,
+        size: tuple[int, int],
+    ) -> Image.Image:
+        image = Image.new("RGBA", size, (15, 23, 42, 0))
+        draw = ImageDraw.Draw(image)
+        graphic = data.get("graphic", {})
+        series = [
+            (name, values)
+            for name in ("messages", "voice", "contributors", "activities")
+            if (values := graphic.get(name))
+        ]
+        if not series:
+            draw.text(
+                (size[0] // 2 - 110, size[1] // 2 - 15),
+                _("No chart data yet"),
+                fill=(148, 163, 184, 255),
+                font=self.font[30],
+            )
+            return image
+
+        left, right, top, bottom = 58, 28, 65, 45
+        chart_box = (left, top, size[0] - right, size[1] - bottom)
+        chart_width = chart_box[2] - chart_box[0]
+        chart_height = chart_box[3] - chart_box[1]
+        max_value = max(
+            float(value)
+            for _, values in series
+            for value in values.values()
+        )
+        max_value = max_value or 1
+
+        for index in range(5):
+            y = chart_box[1] + chart_height * index / 4
+            draw.line(
+                (chart_box[0], y, chart_box[2], y),
+                fill=(71, 85, 105, 55),
+                width=2,
+            )
+
+        colors = {
+            "messages": "#60A5FA",
+            "voice": "#2DD4BF",
+            "contributors": "#94A3B8",
+            "activities": "#A78BFA",
+        }
+        for series_index, (name, values) in enumerate(series):
+            labels = list(values)
+            points = [
+                (
+                    chart_box[0]
+                    + (
+                        chart_width * index / max(len(labels) - 1, 1)
+                    ),
+                    chart_box[3]
+                    - chart_height * float(value) / max_value,
+                )
+                for index, value in enumerate(values.values())
+            ]
+            if len(points) == 1:
+                points.append((points[0][0] + 1, points[0][1]))
+            draw.line(points, fill=colors[name], width=7, joint="curve")
+            legend_x = chart_box[0] + series_index * 220
+            draw.rounded_rectangle(
+                (legend_x, 20, legend_x + 18, 38),
+                radius=4,
+                fill=colors[name],
+            )
+            draw.text(
+                (legend_x + 30, 12),
+                _(name.capitalize()),
+                fill=(226, 232, 240, 255),
+                font=self.font[28],
+            )
+
+        draw.text(
+            (chart_box[0], chart_box[3] + 10),
+            str(series[0][1] and next(iter(series[0][1])) or ""),
+            fill=(100, 116, 139, 255),
+            font=self.font[28],
+        )
+        last_label = series[0][1] and next(reversed(series[0][1])) or ""
+        label_width = self.font[28].getlength(str(last_label))
+        draw.text(
+            (chart_box[2] - label_width, chart_box[3] + 10),
+            str(last_label),
+            fill=(100, 116, 139, 255),
+            font=self.font[28],
+        )
         return image
 
     def _generate_graphic(
@@ -4181,8 +4274,6 @@ class GuildStats(commands.Cog):
                 scale=2,
             )
         except RuntimeError as error:
-            if "Kaleido" not in str(error):
-                raise
             image = (
                 self._generate_leaderboard_graphic_fallback(
                     _object,
@@ -4193,6 +4284,8 @@ class GuildStats(commands.Cog):
                 else None
             )
             if image is None:
+                if "Kaleido" not in str(error) and "Chrome" not in str(error):
+                    raise
                 raise commands.UserFeedbackCheckFailure(
                     _(
                         "GuildStats cannot export charts because Plotly and Kaleido are "
