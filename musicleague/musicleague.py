@@ -1,20 +1,15 @@
-import asyncio
 import json
-import math
 import os
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Optional
 from urllib.parse import urlsplit
 
-import aiohttp
 import discord
 import pytz
 from discord.ext import tasks
 from red_commons.logging import getLogger
 from redbot.core import Config, commands
-
-from .image_renderer import MusicLeagueRenderer
 
 from .logic import (
     MATCH_MIN_SCORE,
@@ -33,13 +28,16 @@ from .resolver import TrackResolver, identity_indexes
 
 LOGGER = getLogger("red.brainscoop-cogs.musicleague")
 
-EMBED_ACCENT = discord.Colour.from_rgb(139, 92, 246)
+EMBED_ACCENT = discord.Colour.from_rgb(255, 184, 0)
 EMBED_SUCCESS = discord.Colour.from_rgb(66, 186, 120)
 EMBED_WARNING = discord.Colour.from_rgb(242, 170, 61)
 EMBED_ERROR = discord.Colour.from_rgb(222, 82, 82)
-MUSIC_LEAGUE_RENDERER = MusicLeagueRenderer(
-    os.path.join(os.path.dirname(__file__), "assets")
-)
+MUSIC_LEAGUE_BANNER = os.path.join(os.path.dirname(__file__), "assets", "music-league-banner.png")
+MUSIC_LEAGUE_BANNER_MEDIA = "attachment://music-league-banner.png"
+
+
+def _banner_file():
+    return discord.File(MUSIC_LEAGUE_BANNER, filename="music-league-banner.png")
 
 
 def _music_league_embed(title, description, colour=EMBED_ACCENT):
@@ -181,7 +179,7 @@ def _submission_open_embed(
                 if submit_button_available
                 else "Use `/musicleague submit`"
             )
-            + " and share a Spotify, YouTube, or other music link. "
+            + " and share a Spotify or YouTube Music/YouTube track link. "
             "You can swap your pick before voting begins."
         ),
         inline=False,
@@ -360,7 +358,7 @@ class SubmitSongModal(discord.ui.Modal):
         self.guild_id = guild_id
         self.url_input = discord.ui.TextInput(
             label="Song link",
-            placeholder="Paste a YouTube, Spotify, or other music link",
+            placeholder="Paste a Spotify or YouTube Music/YouTube track link",
             required=True,
             max_length=2048,
         )
@@ -386,30 +384,9 @@ class SubmitSongModal(discord.ui.Modal):
             interaction.user.id,
             self.url_input.value,
         )
-        status = "warning" if colour == EMBED_WARNING else "success"
-        confirmation_buffer = await self.cog._render_graphic(
-            "render_confirmation",
-            status,
-            title,
-            description.replace("\n", " ")[:160],
-        )
-        confirmation_file = (
-            discord.File(
-                confirmation_buffer,
-                filename="music-league-submission-confirmation.png",
-            )
-            if confirmation_buffer is not None
-            else None
-        )
         await self.cog._edit_original_with_embed(
             interaction,
             _music_league_embed(title, description, colour),
-            banner_media=(
-                "attachment://music-league-submission-confirmation.png"
-                if confirmation_file is not None
-                else None
-            ),
-            files=[confirmation_file] if confirmation_file is not None else None,
         )
 
 
@@ -451,42 +428,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             **kwargs,
         )
 
-    async def _render_graphic(self, method_name, *args, **kwargs):
-        if not MUSIC_LEAGUE_RENDERER.available():
-            return None
-        try:
-            return await asyncio.get_running_loop().run_in_executor(
-                None,
-                lambda: getattr(MUSIC_LEAGUE_RENDERER, method_name)(
-                    *args,
-                    **kwargs,
-                ),
-            )
-        except Exception:
-            LOGGER.exception("Could not render Music League graphic %s", method_name)
-            return None
-
-    async def _download_artwork(self, url):
-        if not url or not self._is_https_url(url):
-            return None
-        try:
-            timeout = aiohttp.ClientTimeout(total=6)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url) as response:
-                    if response.status != 200:
-                        return None
-                    data = await response.read()
-            if len(data) > 8 * 1024 * 1024:
-                return None
-            return await asyncio.get_running_loop().run_in_executor(
-                None,
-                MUSIC_LEAGUE_RENDERER.open_image,
-                data,
-            )
-        except (aiohttp.ClientError, TimeoutError):
-            LOGGER.warning("Could not download Music League album artwork")
-            return None
-
     async def _send_embed_object(
         self,
         destination,
@@ -508,6 +449,10 @@ class MusicLeague(commands.Cog, name="musicleague"):
             if files:
                 kwargs["files"] = files
             return await destination.send(view=layout_view, **kwargs)
+        if banner_media:
+            embed.set_image(url=banner_media)
+        if files:
+            kwargs["files"] = files
         return await destination.send(
             content=content,
             embed=embed,
@@ -801,7 +746,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         preview=False,
         guild=None,
         banner_media=None,
-        song_artwork_media=None,
     ):
         if not self._components_v2_available():
             raise RuntimeError(
@@ -809,7 +753,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "Components V2 and dynamic item support."
             )
 
-        accent = discord.Colour.from_rgb(139, 92, 246)
+        accent = EMBED_ACCENT
         theme = (
             discord.utils.escape_mentions(
                 discord.utils.escape_markdown(
@@ -882,7 +826,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         for page_index, page_submissions in enumerate(pages):
             view = discord.ui.LayoutView(timeout=None)
             playlist_container = discord.ui.Container(accent_colour=accent)
-            if banner_media:
+            if banner_media and page_index == 0:
                 playlist_container.add_item(
                     discord.ui.MediaGallery().add_item(
                         media=banner_media,
@@ -900,7 +844,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                             f"### ✨ This week's theme: **{theme}**\n"
                             f"Playlist page {page_index + 1} of {len(pages)}"
                             + (
-                                "\n\n**When you'll see it:** Automatically "
+                                "\n\n**PREVIEW ONLY** · Sample content; no songs "
+                                "or votes are saved.\n"
+                                "**When you'll see it:** Automatically "
                                 "posted when voting opens, or returned by "
                                 "`/musicleague playlist`.\n"
                                 "**Visibility:** Public announcement; the "
@@ -922,18 +868,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             for entry_index, (number, song, entry_text) in enumerate(page_submissions):
                 if entry_index:
                     playlist_container.add_item(discord.ui.Separator())
-                if song_artwork_media and not self._is_https_url(song.get("artwork_url")):
-                    media = song_artwork_media.get(number)
-                    if media:
-                        playlist_container.add_item(
-                            discord.ui.MediaGallery().add_item(
-                                media=media,
-                                description=(
-                                    f"Song artwork for "
-                                    f"{str(song.get('title', 'track'))[:240]}"
-                                ),
-                            )
-                        )
                 text = discord.ui.TextDisplay(entry_text)
                 vote_button = (
                     discord.ui.Button(
@@ -1009,33 +943,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
         deadline = self._get_voting_deadline(week_start, timezone_name)
-        header_buffer = await self._render_graphic("render_brand_header", playlist=True)
-        header_file = (
-            discord.File(header_buffer, filename="music-league-header.png")
-            if header_buffer is not None
-            else None
-        )
-        song_artwork_media = {}
-        attachment_buffers = {}
-        if header_buffer is not None:
-            attachment_buffers["music-league-header.png"] = header_buffer
-        for number, song in enumerate(submissions, start=1):
-            if self._is_https_url(song.get("artwork_url")):
-                continue
-            song_buffer = await self._render_graphic(
-                "render_song_artwork",
-                {
-                    "number": number,
-                    "title": song.get("title"),
-                    "artist": song.get("artist"),
-                    "album": song.get("album"),
-                },
-                None,
-            )
-            if song_buffer is not None:
-                filename = f"music-league-song-{number}.png"
-                attachment_buffers[filename] = song_buffer
-                song_artwork_media[number] = f"attachment://{filename}"
         try:
             views = self._playlist_layout_views(
                 week_start,
@@ -1043,12 +950,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 prompt,
                 deadline,
                 guild=ctx.guild,
-                banner_media=(
-                    "attachment://music-league-header.png"
-                    if header_file is not None
-                    else None
-                ),
-                song_artwork_media=song_artwork_media,
+                banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
             )
         except RuntimeError:
             LOGGER.exception(
@@ -1063,26 +965,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ephemeral=True,
             )
             return
-        for view in views:
+        for index, view in enumerate(views):
             send_kwargs = {
                 "view": view,
                 "ephemeral": True,
                 "allowed_mentions": discord.AllowedMentions.none(),
             }
-            referenced = {
-                item.media.url.replace("attachment://", "", 1)
-                for child in view.walk_children()
-                if isinstance(child, discord.ui.MediaGallery)
-                for item in child.items
-                if str(item.media.url).startswith("attachment://")
-            }
-            page_files = [
-                discord.File(BytesIO(buffer.getvalue()), filename=filename)
-                for filename, buffer in attachment_buffers.items()
-                if filename in referenced
-            ]
-            if page_files:
-                send_kwargs["files"] = page_files
+            if index == 0:
+                send_kwargs["file"] = _banner_file()
             await ctx.send(**send_kwargs)
 
     async def _show_vote_options(self, interaction, week_start, song_number):
@@ -1102,8 +992,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         current_week_start, phase, _ = await self._get_weekly_state(guild)
         view = None
-        graphic_files = []
-        graphic_banner = None
         if phase != "voting" or current_week_start != week_start:
             response = (
                 "## Voting is closed for now\n\n"
@@ -1135,23 +1023,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     )
                     current_points = ballot.get(str(song["user_id"]), 0)
                     total_points = sum(ballot.values())
-                    artwork = await self._download_artwork(song.get("artwork_url"))
-                    song_buffer = await self._render_graphic(
-                        "render_song_artwork",
-                        {
-                            "number": song_number,
-                            "title": song.get("title"),
-                            "artist": song.get("artist"),
-                            "album": song.get("album"),
-                        },
-                        artwork,
-                    )
-                    graphic_files = []
-                    if song_buffer is not None:
-                        graphic_files.append(
-                            discord.File(song_buffer, filename="music-league-song.png")
-                        )
-                        graphic_banner = "attachment://music-league-song.png"
                     title = discord.utils.escape_markdown(
                         str(song.get("title") or "Unknown title")[:150]
                     )
@@ -1171,8 +1042,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             interaction,
             _music_league_embed(title, response, colour),
             view=view,
-            banner_media=graphic_banner,
-            files=graphic_files,
         )
 
     async def _save_button_vote(
@@ -1280,6 +1149,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 deadline,
                 notification_role=role_mention,
                 guild=guild,
+                banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
             )
         except RuntimeError:
             LOGGER.exception(
@@ -1321,7 +1191,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                         await message.edit(
                             content=None,
                             embeds=[],
-                            attachments=[],
+                            attachments=[_banner_file()] if index == 0 else [],
                             view=view,
                             allowed_mentions=discord.AllowedMentions.none(),
                         )
@@ -1340,6 +1210,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             try:
                 message = await channel.send(
                     view=view,
+                    files=[_banner_file()] if index == 0 else [],
                     allowed_mentions=(
                         allowed_mentions
                         if index == 0
@@ -1507,28 +1378,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 self._dynamic_items_registered,
             )
             try:
-                theme_buffer = await self._render_graphic(
-                    "render_theme_artwork",
-                    current_round.get("prompt") or "Wildcard week",
-                    week_start,
-                )
-                theme_file = (
-                    discord.File(theme_buffer, filename="music-league-theme.png")
-                    if theme_buffer is not None
-                    else None
-                )
                 await self._send_embed_object(
                     channel,
                     announcement_embed,
                     content=announcement_content,
                     view=self._submission_button_view(),
                     allowed_mentions=allowed_mentions,
-                    banner_media=(
-                        "attachment://music-league-theme.png"
-                        if theme_file is not None
-                        else None
-                    ),
-                    files=[theme_file] if theme_file is not None else None,
+                    banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                    files=[_banner_file()],
                 )
             except discord.Forbidden:
                 LOGGER.error(
@@ -1593,43 +1450,18 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
         allowed_mentions = discord.AllowedMentions.none()
 
-        async def post(embed, view=None, graphic=None):
+        async def post(embed, view=None, banner=False):
             embed.set_footer(
                 text="PREVIEW ONLY · Sample content; no songs or votes are saved."
             )
-            files = None
-            banner_media = None
-            if graphic is not None:
-                filename, method_name, *graphic_args = graphic
-                buffer = await self._render_graphic(method_name, *graphic_args)
-                if buffer is not None:
-                    files = [discord.File(buffer, filename=filename)]
-                    banner_media = f"attachment://{filename}"
             await self._send_embed_object(
                 ctx,
                 embed,
                 view=view,
                 allowed_mentions=allowed_mentions,
-                banner_media=banner_media,
-                files=files,
+                banner_media=MUSIC_LEAGUE_BANNER_MEDIA if banner else None,
+                files=[_banner_file()] if banner else None,
             )
-
-        sample_winner = {
-            "title": "Postcards from the Moon",
-            "artist": "The Paper Moons",
-            "score": 18,
-        }
-        sample_results = [
-            sample_winner,
-            {"title": "A Little More Daylight", "artist": "The Sunroom", "score": 14},
-            {"title": "Dancing Through the Rain", "artist": "Marlow & the Weather", "score": 9},
-        ]
-        sample_ballot = [
-            {"title": "Postcards from the Moon", "points": 3},
-            {"title": "A Little More Daylight", "points": 2},
-            {"title": "Dancing Through the Rain", "points": 1},
-        ]
-        sample_theme = "A song that feels like the first sunny day after a long winter"
 
         await post(
             _preview_embed(
@@ -1643,7 +1475,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 when="An administrator runs `/musicleague preview`.",
                 visibility="Public in the channel where the preview is run.",
             ),
-            graphic=("music-league-header.png", "render_brand_header"),
+            banner=True,
         )
 
         phase = (
@@ -1678,7 +1510,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await post(
             opening_embed,
             self._submission_button_view(preview=True),
-            graphic=("music-league-theme.png", "render_theme_artwork", sample_theme, week_start),
+            banner=True,
         )
         await post(
             _preview_embed(
@@ -1769,9 +1601,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 self._get_voting_deadline(week_start, timezone_name),
                 preview=True,
                 guild=ctx.guild,
+                banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
             )
-            for view in playlist_views:
-                await ctx.send(view=view, allowed_mentions=allowed_mentions)
+            for index, view in enumerate(playlist_views):
+                await ctx.send(
+                    view=view,
+                    allowed_mentions=allowed_mentions,
+                    files=[_banner_file()] if index == 0 else [],
+                )
         else:
             playlist_embed = _preview_embed(
                 "🎧 The listening party is open!",
@@ -1809,17 +1646,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await post(
             picker_embed,
             VoteAllocationView(self, week_start, 1, disabled=True),
-            graphic=(
-                "music-league-song.png",
-                "render_song_artwork",
-                {
-                    "number": 1,
-                    "title": "Postcards from the Moon",
-                    "artist": "The Paper Moons",
-                    "album": "Night Windows",
-                },
-                None,
-            ),
         )
         await post(
             _preview_embed(
@@ -1866,7 +1692,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 when="When `/myvotes` is used and your ballot contains votes.",
                 visibility="Ephemeral to the requesting user.",
             ),
-            graphic=("music-league-ballot.png", "render_ballot", sample_ballot, 7),
         )
         await post(
             _preview_embed(
@@ -1880,12 +1705,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 visibility="Ephemeral to the requesting user.",
                 colour=EMBED_WARNING,
             ),
-            graphic=(
-                "music-league-empty-ballot.png",
-                "render_empty_state",
-                "EMPTY BALLOT",
-                "Ready to spend your points?",
-            ),
         )
         await post(
             _preview_embed(
@@ -1897,12 +1716,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "Ephemeral for the slash command; public for the prefix command."
                 ),
                 colour=EMBED_WARNING,
-            ),
-            graphic=(
-                "music-league-no-results.png",
-                "render_empty_state",
-                "NO RESULTS YET",
-                "The first round is still underway.",
             ),
         )
         completed_week_start = (
@@ -1924,30 +1737,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "Ephemeral for the slash command; public for the prefix command."
                 ),
                 colour=EMBED_SUCCESS,
-            ),
-            graphic=(
-                "music-league-winner.png",
-                "render_winner",
-                sample_winner,
-                None,
-                completed_week_start,
-            ),
-        )
-        await post(
-            _preview_embed(
-                f"📊 Full leaderboard · {completed_week_start}",
-                "### Every song, ranked\n\nLong results are split across pages.",
-                when="When `/scoreboard` lists the full results.",
-                visibility="Same visibility as the scoreboard.",
-                colour=EMBED_SUCCESS,
-            ),
-            graphic=(
-                "music-league-leaderboard.png",
-                "render_leaderboard",
-                sample_results,
-                completed_week_start,
-                1,
-                1,
             ),
         )
         await post(
@@ -2470,6 +2259,10 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 EMBED_WARNING,
             )
 
+        parsed = parse_music_link(url)
+        if parsed.get("error"):
+            return "⚠️ Invalid song link", parsed["error"], EMBED_WARNING
+
         resolved, resolution_error = await self._lookup_track(guild, url)
         if resolution_error or resolved is None:
             return (
@@ -2594,33 +2387,12 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ctx.author.id,
             url,
         )
-        status = "warning" if colour == EMBED_WARNING else "success"
-        confirmation_buffer = await self._render_graphic(
-            "render_confirmation",
-            status,
-            title,
-            description.replace("\n", " ")[:160],
-        )
-        confirmation_file = (
-            discord.File(
-                confirmation_buffer,
-                filename="music-league-submission-confirmation.png",
-            )
-            if confirmation_buffer is not None
-            else None
-        )
         await self._send_embed(
             ctx,
             title,
             description,
             colour=colour,
             ephemeral=True,
-            banner_media=(
-                "attachment://music-league-submission-confirmation.png"
-                if confirmation_file is not None
-                else None
-            ),
-            files=[confirmation_file] if confirmation_file is not None else None,
         )
 
     @musicleague.command(name="upgradelink")
@@ -2802,16 +2574,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         rounds = await self.config.guild(ctx.guild).rounds()
         completed_round = rounds.get(completed_week_start)
         if not completed_round or not completed_round["submissions"]:
-            empty_buffer = await self._render_graphic(
-                "render_empty_state",
-                "NO RESULTS YET",
-                "The first round is still underway.",
-            )
-            empty_file = (
-                discord.File(empty_buffer, filename="music-league-no-results.png")
-                if empty_buffer is not None
-                else None
-            )
             await self._send_embed(
                 ctx,
                 "🏆 No results yet",
@@ -2822,12 +2584,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ),
                 colour=EMBED_WARNING,
                 ephemeral=ctx.interaction is not None,
-                banner_media=(
-                    "attachment://music-league-no-results.png"
-                    if empty_file is not None
-                    else None
-                ),
-                files=[empty_file] if empty_file is not None else None,
             )
             return
 
@@ -2861,85 +2617,15 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "No votes were cast this round. The next playlist is yours to shape!\n\n"
             )
 
-        winner = ranked_songs[0] if ranked_songs else None
-        winner_data = None
-        winner_file = None
-        if winner:
-            artwork = await self._download_artwork(winner.get("artwork_url"))
-            winner_data = {
-                "title": winner.get("title"),
-                "artist": winner.get("artist"),
-                "album": winner.get("album"),
-                "score": scores[str(winner["user_id"])],
-            }
-            winner_buffer = await self._render_graphic(
-                "render_winner",
-                winner_data,
-                artwork,
-                completed_week_start,
-            )
-            if winner_buffer is not None:
-                winner_file = discord.File(
-                    winner_buffer,
-                    filename="music-league-winner.png",
-                )
-
-        await self._send_embed(
-            ctx,
-            f"🏆 Music League results · {completed_week_start}",
-            header + "\n".join(entries),
-            colour=EMBED_SUCCESS,
-            ephemeral=ctx.interaction is not None,
-            allowed_mentions=discord.AllowedMentions.none(),
-            banner_media=(
-                "attachment://music-league-winner.png"
-                if winner_file is not None
-                else None
-            ),
-            files=[winner_file] if winner_file is not None else None,
-        )
-
-        leaderboard_results = [
-            {
-                "title": song.get("title"),
-                "artist": song.get("artist"),
-                "score": scores[str(song["user_id"])],
-            }
-            for song in ranked_songs
-        ]
-        page_size = 8
-        page_count = max(1, math.ceil(len(leaderboard_results) / page_size))
-        for page_index in range(page_count):
-            start = page_index * page_size
-            leaderboard_buffer = await self._render_graphic(
-                "render_leaderboard",
-                leaderboard_results[start:start + page_size],
-                completed_week_start,
-                page_index + 1,
-                page_count,
-                start_rank=start + 1,
-            )
-            leaderboard_file = (
-                discord.File(
-                    leaderboard_buffer,
-                    filename=f"music-league-leaderboard-{page_index + 1}.png",
-                )
-                if leaderboard_buffer is not None
-                else None
-            )
+        for start in range(0, len(entries), 8):
+            page_header = header if start == 0 else "## Leaderboard continued\n\n"
             await self._send_embed(
                 ctx,
-                "Music League leaderboard",
-                "The full ranking is shown in the graphic above.",
-                colour=EMBED_ACCENT,
+                f"🏆 Music League results · {completed_week_start}",
+                page_header + "\n".join(entries[start:start + 8]),
+                colour=EMBED_SUCCESS,
                 ephemeral=ctx.interaction is not None,
                 allowed_mentions=discord.AllowedMentions.none(),
-                banner_media=(
-                    f"attachment://music-league-leaderboard-{page_index + 1}.png"
-                    if leaderboard_file is not None
-                    else None
-                ),
-                files=[leaderboard_file] if leaderboard_file is not None else None,
             )
 
     @musicleague.command()
@@ -3177,16 +2863,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         }
         ballot = current_round.get("votes", {}).get(str(ctx.author.id), {})
         if not ballot:
-            empty_buffer = await self._render_graphic(
-                "render_empty_state",
-                "EMPTY BALLOT",
-                "Ready to spend your points?",
-            )
-            empty_file = (
-                discord.File(empty_buffer, filename="music-league-empty-ballot.png")
-                if empty_buffer is not None
-                else None
-            )
             await self._send_embed(
                 ctx,
                 "🗳️ Your ballot is empty",
@@ -3197,12 +2873,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ),
                 colour=EMBED_WARNING,
                 ephemeral=True,
-                banner_media=(
-                    "attachment://music-league-empty-ballot.png"
-                    if empty_file is not None
-                    else None
-                ),
-                files=[empty_file] if empty_file is not None else None,
             )
             return
 
@@ -3213,25 +2883,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             if song_user_id in submissions
         ]
         total_points = sum(ballot.values())
-        ballot_entries = [
-            {
-                "title": submissions[song_user_id]["title"],
-                "artist": submissions[song_user_id].get("artist"),
-                "points": points,
-            }
-            for song_user_id, points in ballot.items()
-            if song_user_id in submissions
-        ]
-        ballot_buffer = await self._render_graphic(
-            "render_ballot",
-            ballot_entries,
-            7,
-        )
-        ballot_file = (
-            discord.File(ballot_buffer, filename="music-league-ballot.png")
-            if ballot_buffer is not None
-            else None
-        )
         await self._send_embed(
             ctx,
             "🗳️ Your weekly ballot",
@@ -3242,12 +2893,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ),
             colour=EMBED_ACCENT,
             ephemeral=True,
-            banner_media=(
-                "attachment://music-league-ballot.png"
-                if ballot_file is not None
-                else None
-            ),
-            files=[ballot_file] if ballot_file is not None else None,
         )
 
     @tasks.loop(minutes=15)

@@ -483,19 +483,20 @@ class TrackResolver:
             )
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return {
-                **parsed,
-                "source_id": None,
-                "error": None,
+                "error": "Could not verify that Spotify short link. "
+                "Please submit a direct Spotify track link."
             }
         if status >= 400:
             return {
-                **parsed,
-                "source_id": None,
-                "error": None,
+                "error": "Could not verify that Spotify short link. "
+                "Please submit a direct Spotify track link."
             }
         parsed = parse_music_link(final_url)
         if parsed.get("platform") != "spotify":
-            parsed = {"platform": "spotify_short", "source_id": None, "error": None}
+            return {
+                "error": "That Spotify short link does not lead to a Spotify track. "
+                "Please submit a direct Spotify track link."
+            }
         return parsed
 
     async def _resolve_parsed(self, parsed):
