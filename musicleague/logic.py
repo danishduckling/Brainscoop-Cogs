@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 from difflib import SequenceMatcher
-from urllib.parse import parse_qs, quote_plus, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import re
 import unicodedata
 
@@ -246,12 +246,23 @@ def normalize_track_title(title, artist=None):
 
 def normalize_comparison_text(value):
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    characters = []
+    latin_base = False
+    for character in unicodedata.normalize("NFKD", text):
+        if unicodedata.combining(character):
+            if not latin_base:
+                characters.append(character)
+        else:
+            characters.append(character)
+            latin_base = unicodedata.name(character, "").startswith("LATIN ")
+    text = unicodedata.normalize("NFKC", "".join(characters))
     text = "".join(
         character
-        for character in unicodedata.normalize("NFKD", text)
-        if not unicodedata.combining(character)
+        if character.isalnum() or character == "_" or unicodedata.category(character).startswith("M")
+        else " "
+        for character in text
     )
-    return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", text)).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def extract_version_flags(*values):
@@ -286,7 +297,7 @@ def normalize_track_parts(title, artists=None, album=None):
         raw_title = re.sub(r"\s*[\[(]\s*[\])]\s*", " ", raw_title).strip()
 
     base_title = re.sub(
-        r"\s*[\[(][^)\]]*[\])", " ", raw_title, flags=re.UNICODE
+        r"\s*[\[(][^)\]]*[\])]", " ", raw_title, flags=re.UNICODE
     )
     base_title = re.sub(
         r"\s*[-–—|:]\s*(?:"
@@ -456,24 +467,6 @@ def classify_duplicate_submission(identity, existing_identity):
     return None
 
 
-def spotify_search_url(title, artists):
-    query = " ".join(
-        part
-        for part in ([artists[0] if artists else None, title])
-        if part
-    )
-    return "https://open.spotify.com/search/{}".format(quote_plus(query))
-
-
-def youtube_music_search_url(title, artists):
-    query = " ".join(
-        part
-        for part in ([artists[0] if artists else None, title])
-        if part
-    )
-    return "https://music.youtube.com/search?{}".format(urlencode({"q": query}))
-
-
 def _similar_track_titles(
     first_title,
     second_title,
@@ -502,28 +495,19 @@ def get_playlist_links(song):
     identity = song.get("track_identity") or song
     spotify_url = identity.get("spotify_url")
     youtube_music_url = identity.get("ytm_url") or identity.get("youtube_music_url")
-    candidates = (
-        (
-            (
-                "Search on Spotify"
-                if identity.get("spotify_link_kind") == "search"
-                else "Listen on Spotify"
-            ),
-            spotify_url,
-        ),
-        (
-            (
-                "Search on YouTube Music"
-                if identity.get("ytm_link_kind") == "search"
-                else "Listen on YouTube Music"
-            ),
-            youtube_music_url,
-        ),
-    )
+    candidates = [
+        ("Listen on Spotify", spotify_url, "spotify", identity.get("spotify_link_kind")),
+        ("Listen on YouTube Music", youtube_music_url, "youtube", identity.get("ytm_link_kind")),
+    ]
 
     links = []
-    seen_urls = set()
-    for label, url in candidates:
+    seen_platforms = set()
+    original = parse_music_link(song.get("original_url") or song.get("url") or "")
+    for label, url, platform, kind in candidates:
+        if original.get("platform") == platform:
+            url = original["normalized_url"]
+        elif kind != "direct" or parse_music_link(url).get("platform") != platform:
+            continue
         if not isinstance(url, str) or any(character.isspace() for character in url):
             continue
         try:
@@ -533,21 +517,11 @@ def get_playlist_links(song):
             continue
         if parsed.scheme.lower() != "https" or not hostname:
             continue
-        is_spotify = hostname == "open.spotify.com" or hostname.endswith(
-            ".open.spotify.com"
-        )
-        is_youtube_music = hostname == "music.youtube.com"
-        if "Spotify" in label and not is_spotify:
-            continue
-        if "YouTube Music" in label and not is_youtube_music:
-            continue
         display_url = url.replace("(", "%28").replace(")", "%29")
         if len(display_url) > 700:
             continue
-        normalized, identity = normalize_music_url(url)
-        dedupe_key = identity or normalized.casefold()
-        if dedupe_key not in seen_urls:
-            seen_urls.add(dedupe_key)
+        if platform not in seen_platforms:
+            seen_platforms.add(platform)
             links.append((label, display_url))
     return links
 

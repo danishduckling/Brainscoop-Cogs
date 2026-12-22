@@ -67,6 +67,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cog = self.module.MusicLeague.__new__(self.module.MusicLeague)
         self.cog.bot = MagicMock()
+        self.cog._announcement_locks = {}
         self.songs = [
             {"user_id": number, "title": f"Song {number}", "artist": "Artist"}
             for number in range(1, 13)
@@ -188,21 +189,60 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 file.close()
         self.assertEqual(banner_count, 3)
         playlist = "\n".join(texts)
-        for label in ("Listen on Spotify", "Search on Spotify"):
-            self.assertIn(f"<:Spotify:123> [{label}]", playlist)
-        for label in ("Listen on YouTube Music", "Search on YouTube Music"):
-            self.assertIn(f"<:Youtube:456> [{label}]", playlist)
+        self.assertIn("<:Spotify:123> [Listen on Spotify]", playlist)
+        self.assertIn("<:Youtube:456> [Listen on YouTube Music]", playlist)
+        self.assertNotIn("Search on ", playlist)
 
     def test_service_links_remain_readable_without_custom_emoji(self):
         song = {
             "title": "Song",
             "spotify_url": "https://open.spotify.com/track/abc",
             "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+            "spotify_link_kind": "direct",
+            "ytm_link_kind": "direct",
         }
         guild = MagicMock(emojis=[])
         text = self.cog._submission_component_text(1, song, guild)
         self.assertIn("[Listen on Spotify]", text)
         self.assertIn("[Listen on YouTube Music]", text)
+
+    async def test_own_song_warning_has_one_heading_in_live_and_preview(self):
+        self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.rounds = AsyncMock(
+            return_value={"2026-12-20": {"submissions": [{"user_id": 1}]}}
+        )
+        interaction = MagicMock()
+        interaction.user.id = 1
+        interaction.response.defer = AsyncMock()
+        interaction.edit_original_response = AsyncMock()
+        await self.cog._show_vote_options(interaction, "2026-12-20", 1)
+        live_view = interaction.edit_original_response.await_args.kwargs["view"]
+
+        ctx = MagicMock()
+        ctx.guild.emojis = []
+        ctx.send = AsyncMock()
+        await self.cog.preview_messages(ctx)
+        views = [call.kwargs["view"] for call in ctx.send.await_args_list]
+        preview_views = [
+            view for view in views
+            if any(
+                isinstance(item, discord.ui.TextDisplay)
+                and "Your song is off limits" in item.content
+                for item in view.walk_children()
+            )
+        ]
+        self.assertEqual(len(preview_views), 1)
+        for view in [live_view, *preview_views]:
+            text = "\n".join(
+                item.content for item in view.walk_children()
+                if isinstance(item, discord.ui.TextDisplay)
+            )
+            self.assertEqual(text.count("Your song is off limits"), 1)
+            self.assertIn("Give those points to another entry you love!", text)
+        for call in ctx.send.await_args_list:
+            for file in call.kwargs.get("files", []):
+                file.close()
 
     async def test_submission_rejects_other_providers_even_when_forced(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "submissions", "UTC"))
@@ -231,6 +271,8 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         guild_config = MagicMock()
         guild_config.duplicate_scope = AsyncMock(return_value="round")
         guild_config.same_work_policy = AsyncMock(return_value="block")
+        guild_config.track_identity_cache = AsyncMock(return_value={})
+        guild_config.track_identity_cache.set = AsyncMock()
         self.cog.config = MagicMock()
         self.cog.config.guild.return_value = guild_config
         urls = (
@@ -275,4 +317,167 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             "Could not verify",
             (await resolver._parse_and_follow_short_url(short_url))["error"],
         )
+
+    async def test_unmatched_counterpart_keeps_only_the_source_track(self):
+        resolver = self.module.TrackResolver()
+        metadata = {"title": "Song", "artists": ["Artist"], "source": "test"}
+        resolver.spotify = MagicMock(get=AsyncMock(return_value=dict(metadata)))
+        resolver.youtube_music = MagicMock(
+            get=AsyncMock(return_value=dict(metadata)),
+            search=AsyncMock(return_value=[]),
+        )
+        resolver.musicbrainz = MagicMock(get=AsyncMock(return_value=None))
+        for parsed, expected_field, missing_field in (
+            ({"platform": "spotify", "source_id": "abc123"}, "spotify_url", "ytm_url"),
+            ({"platform": "youtube", "source_id": "video123"}, "ytm_url", "spotify_url"),
+        ):
+            with self.subTest(platform=parsed["platform"]):
+                result = await resolver._resolve_parsed(parsed)
+                self.assertIsNotNone(result.identity[expected_field])
+                self.assertIsNone(result.identity[missing_field])
+                self.assertNotEqual(result.identity["spotify_link_kind"], "search")
+                self.assertNotEqual(result.identity["ytm_link_kind"], "search")
+
+        resolver.spotify.get.return_value = None
+        fallback = await resolver._resolve_parsed({"platform": "spotify", "source_id": "abc123"})
+        self.assertEqual(fallback.identity["spotify_url"], "https://open.spotify.com/track/abc123")
+        self.assertIsNone(fallback.identity["ytm_url"])
+
+    async def test_restart_requires_confirmation(self):
+        self.cog.config = MagicMock()
+        self.cog._send_embed = AsyncMock()
+        await self.cog.restart(MagicMock(), confirm=False)
+        self.cog.config.guild.assert_not_called()
+        self.assertIn("permanently clears", self.cog._send_embed.await_args.args[2])
+
+    async def test_submission_in_flight_does_not_restore_restarted_round(self):
+        week_start = "2026-12-20"
+        rounds = {week_start: {"submissions": [], "votes": {}}}
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config = MagicMock()
+        config.rounds.return_value = context
+        config.duplicate_scope = AsyncMock(return_value="round")
+        config.same_work_policy = AsyncMock(return_value="block")
+        config.track_identity_cache = AsyncMock(return_value={})
+        config.track_identity_cache.set = AsyncMock()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._get_weekly_state = AsyncMock(return_value=(week_start, "submissions", "UTC"))
+        self.cog._persist_resolved_identity = AsyncMock()
+        self.cog.track_resolver = MagicMock(enrich_isrc=AsyncMock())
+
+        async def restart_during_lookup(url, cache, force=False):
+            cache["spotify:abc123"] = {"identity": {"title": "Song"}}
+            rounds[week_start] = {
+                "generation": "123456abcdef",
+                "submissions": [],
+                "votes": {},
+            }
+            return {"title": "Song"}, None
+
+        self.cog.track_resolver.resolve = AsyncMock(side_effect=restart_during_lookup)
+        title, message, _ = await self.cog._process_submission(
+            MagicMock(), 1, "https://open.spotify.com/track/abc123"
+        )
+        self.assertIn("Submission not saved", title)
+        self.assertIn("restarted", message)
+        self.assertEqual(rounds[week_start]["submissions"], [])
+        config.track_identity_cache.set.assert_not_awaited()
+        self.cog._persist_resolved_identity.assert_not_awaited()
+
+    async def test_restart_clears_game_data_and_reopens_submissions(self):
+        old_rounds = {
+            "2026-12-13": {"submissions": [{"user_id": 1}], "votes": {"2": {"1": 3}}},
+            "2026-12-20": {"prompt": "Old theme", "submissions": [], "votes": {}},
+        }
+        config = MagicMock()
+        config.timezone = AsyncMock(return_value="UTC")
+        config.submissions.set = AsyncMock()
+        config.track_identity_cache.set = AsyncMock()
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=old_rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config.rounds.return_value = context
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._announce_phase_unlocked = AsyncMock(return_value=False)
+        self.cog._send_embed = AsyncMock()
+        ctx = MagicMock()
+        ctx.interaction = None
+        with patch.object(
+            self.module, "get_week_start_and_phase", return_value=("2026-12-20", "voting")
+        ):
+            await self.cog.restart(ctx, confirm=True)
+        config.submissions.set.assert_awaited_once_with([])
+        config.track_identity_cache.set.assert_awaited_once_with({})
+        self.assertEqual(list(old_rounds), ["2026-12-20"])
+        current = old_rounds["2026-12-20"]
+        self.assertEqual(current["submissions"], [])
+        self.assertEqual(current["votes"], {})
+        self.assertIsNone(current["prompt"])
+        self.assertEqual(current["phase_override"], "submissions")
+        self.assertRegex(current["generation"], r"^[0-9a-f]{12}$")
+        self.cog._announce_phase_unlocked.assert_awaited_once_with(ctx.guild, notify=False)
+        self.assertIn("could not be announced", self.cog._send_embed.await_args.args[2])
+        config.timezone.set.assert_not_called()
+        config.announcement_channel_id.set.assert_not_called()
+        config.notification_role_id.set.assert_not_called()
+        config.duplicate_scope.set.assert_not_called()
+        config.same_work_policy.set.assert_not_called()
+
+        self.cog._announce_phase_unlocked.return_value = True
+        with patch.object(
+            self.module, "get_week_start_and_phase", return_value=("2026-12-20", "submissions")
+        ):
+            await self.cog.restart(ctx, confirm=True)
+        self.assertIsNone(old_rounds["2026-12-20"]["phase_override"])
+        self.assertNotIn("could not be announced", self.cog._send_embed.await_args.args[2])
+
+    async def test_restarted_game_rejects_old_playlist_and_ballot_buttons(self):
+        week_start = "2026-12-20"
+        generation = "123456abcdef"
+        rounds = {
+            week_start: {
+                "generation": generation,
+                "submissions": [{"user_id": 1, "title": "New song"}],
+                "votes": {},
+            }
+        }
+        self.cog._get_weekly_state = AsyncMock(return_value=(week_start, "voting", "UTC"))
+        config = MagicMock()
+        config.rounds = AsyncMock(return_value=rounds)
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        interaction = MagicMock()
+        interaction.user.id = 2
+        interaction.response.defer = AsyncMock()
+        self.cog._edit_original_with_embed = AsyncMock()
+        await self.cog._show_vote_options(interaction, week_start, 1)
+        embed = self.cog._edit_original_with_embed.await_args.args[1]
+        self.assertIn("before the game was restarted", embed.description)
+
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config.rounds = MagicMock(return_value=context)
+        await self.cog._save_button_vote(interaction, week_start, 1, 3)
+        embed = self.cog._edit_original_with_embed.await_args.args[1]
+        self.assertIn("before the game was restarted", embed.description)
+        self.assertEqual(rounds[week_start]["votes"], {})
+
+        config.rounds = AsyncMock(return_value=rounds)
+        await self.cog._show_vote_options(interaction, week_start, 1, generation=generation)
+        view = self.cog._edit_original_with_embed.await_args.kwargs["view"]
+        self.assertTrue(all(button.generation == generation for button in view.children))
+        config.rounds = MagicMock(return_value=context)
+        await self.cog._save_button_vote(interaction, week_start, 1, 3, generation=generation)
+        self.assertEqual(rounds[week_start]["votes"], {"2": {"1": 3}})
+
+        for expected in (None, generation):
+            button = self.module.PlaylistVoteButton(week_start, 1, expected)
+            match = button.template.fullmatch(button.item.custom_id)
+            restored = await self.module.PlaylistVoteButton.from_custom_id(None, None, match)
+            self.assertEqual(restored.generation, expected)
 

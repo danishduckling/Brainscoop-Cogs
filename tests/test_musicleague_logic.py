@@ -136,6 +136,8 @@ class URLNormalizationTests(unittest.TestCase):
             "normalized_url": "https://open.spotify.com/track/abc123",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+            "spotify_link_kind": "direct",
+            "ytm_link_kind": "direct",
         }
         youtube_song = {
             "platform": "youtube",
@@ -143,6 +145,8 @@ class URLNormalizationTests(unittest.TestCase):
             "normalized_url": "https://music.youtube.com/watch?v=video123",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+            "spotify_link_kind": "direct",
+            "ytm_link_kind": "direct",
         }
 
         self.assertEqual(
@@ -160,7 +164,7 @@ class URLNormalizationTests(unittest.TestCase):
             ],
         )
 
-    def test_native_platform_links_keep_search_fallbacks(self):
+    def test_native_platform_links_omit_search_fallbacks(self):
         song = {
             "title": "Never Gonna Give You Up",
             "artist": "Rick Astley",
@@ -174,13 +178,7 @@ class URLNormalizationTests(unittest.TestCase):
 
         self.assertEqual(
             get_playlist_links(song),
-            [
-                (
-                    "Search on Spotify",
-                    "https://open.spotify.com/search/Never+Gonna+Give+You+Up+Rick+Astley",
-                ),
-                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123"),
-            ],
+            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=video123")],
         )
 
     def test_non_native_original_is_kept_and_invalid_provider_links_are_omitted(self):
@@ -188,6 +186,7 @@ class URLNormalizationTests(unittest.TestCase):
             "original_url": "https://soundcloud.com/artist/song",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "https://example.com/song",
+            "spotify_link_kind": "direct",
         }
         self.assertEqual(
             get_playlist_links(song),
@@ -201,6 +200,7 @@ class URLNormalizationTests(unittest.TestCase):
             "original_url": "https://soundcloud.com/artist/song",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "http://music.youtube.com/watch?v=video123",
+            "spotify_link_kind": "direct",
         }
         self.assertEqual(
             get_playlist_links(song),
@@ -234,7 +234,7 @@ class URLNormalizationTests(unittest.TestCase):
             )
         )
 
-    def test_search_links_are_always_visible_and_marked(self):
+    def test_legacy_search_links_are_hidden(self):
         song = {
             "track_identity": {
                 "spotify_url": "https://open.spotify.com/search/Rick+Astley",
@@ -245,11 +245,49 @@ class URLNormalizationTests(unittest.TestCase):
         }
         self.assertEqual(
             get_playlist_links(song),
-            [
-                ("Search on Spotify", "https://open.spotify.com/search/Rick+Astley"),
-                ("Listen on YouTube Music", "https://music.youtube.com/watch?v=abc123"),
-            ],
+            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=abc123")],
         )
+
+    def test_playlist_keeps_submitted_video_and_omits_unverified_counterpart(self):
+        song = {
+            "url": "https://youtu.be/submitted",
+            "track_identity": {
+                "ytm_url": "https://music.youtube.com/watch?v=other",
+                "ytm_link_kind": "direct",
+                "spotify_url": "https://open.spotify.com/track/abc123",
+            },
+        }
+        self.assertEqual(
+            get_playlist_links(song),
+            [("Listen on YouTube Music", "https://music.youtube.com/watch?v=submitted")],
+        )
+
+    def test_original_track_is_kept_when_provider_link_is_missing_or_invalid(self):
+        songs = (
+            (
+                {
+                    "original_url": "https://youtu.be/dQw4w9WgXcQ",
+                    "track_identity": {
+                        "spotify_url": "https://open.spotify.com/search/song",
+                        "spotify_link_kind": "direct",
+                    },
+                },
+                [("Listen on YouTube Music", "https://music.youtube.com/watch?v=dQw4w9WgXcQ")],
+            ),
+            (
+                {
+                    "original_url": "https://open.spotify.com/track/abc123",
+                    "track_identity": {
+                        "ytm_url": "https://music.youtube.com/search?q=song",
+                        "ytm_link_kind": "direct",
+                    },
+                },
+                [("Listen on Spotify", "https://open.spotify.com/track/abc123")],
+            ),
+        )
+        for song, expected in songs:
+            with self.subTest(song=song):
+                self.assertEqual(get_playlist_links(song), expected)
 
 
 class TrackResolverLogicTests(unittest.TestCase):
@@ -275,6 +313,10 @@ class TrackResolverLogicTests(unittest.TestCase):
         self.assertEqual(
             normalize_track_parts("星のかがやき", ["Aimer"])["base_title"],
             "星のかがやき",
+        )
+        self.assertNotEqual(
+            normalize_track_parts("कला", ["Artist"])["base_title"],
+            normalize_track_parts("किला", ["Artist"])["base_title"],
         )
 
     def test_remaster_is_same_recording_family_not_a_version_flag(self):

@@ -16,8 +16,6 @@ from .logic import (
     normalize_track_parts,
     parse_music_link,
     select_best_track_match,
-    spotify_search_url,
-    youtube_music_search_url,
 )
 
 
@@ -26,7 +24,7 @@ HTTP_TIMEOUT_S = 10
 HTTP_RETRIES = 2
 GLOBAL_HTTP_CONCURRENCY = 4
 DIRECT_CACHE_TTL_S = None
-SEARCH_CACHE_TTL_S = 24 * 60 * 60
+PARTIAL_CACHE_TTL_S = 24 * 60 * 60
 NEGATIVE_CACHE_TTL_S = 60 * 60
 USER_AGENT = (
     "BrainscoopMusicLeague/1.0 "
@@ -518,7 +516,6 @@ class TrackResolver:
                     ytm_ids=[ytm_id] if ytm_id else [],
                     direct_confidence=selected[1] if selected else None,
                     resolved_via="spotify-embed+ytmusic" if selected else "spotify-embed",
-                    ytm_fallback=not selected,
                 ),
                 bool(ytm_id),
             )
@@ -562,7 +559,6 @@ class TrackResolver:
                     ytm_ids=ytm_ids,
                     direct_confidence=spotify_match.get("confidence"),
                     resolved_via="ytmusic+musicbrainz",
-                    spotify_fallback=False,
                 ),
                 True,
             )
@@ -573,7 +569,6 @@ class TrackResolver:
                 ytm_ids=ytm_ids,
                 direct_confidence=0.55,
                 resolved_via="ytmusic",
-                spotify_fallback=True,
             ),
             False,
         )
@@ -599,8 +594,6 @@ class TrackResolver:
         ytm_ids,
         direct_confidence,
         resolved_via,
-        spotify_fallback=False,
-        ytm_fallback=False
     ):
         parts = normalize_track_parts(
             metadata.get("title"), metadata.get("artists"), metadata.get("album")
@@ -612,13 +605,13 @@ class TrackResolver:
         spotify_url = (
             "https://open.spotify.com/track/{}".format(spotify_id)
             if spotify_id
-            else spotify_search_url(title, artists)
+            else None
         )
         preferred_ytm_id = video_ids[0] if video_ids else None
         ytm_url = (
             "https://music.youtube.com/watch?v={}".format(preferred_ytm_id)
             if preferred_ytm_id
-            else youtube_music_search_url(title, artists)
+            else None
         )
         confidence = direct_confidence
         if confidence is None:
@@ -637,12 +630,10 @@ class TrackResolver:
             "base_key": parts["base_key"],
             "spotify_url": spotify_url,
             "ytm_url": ytm_url,
-            "spotify_link_kind": "search" if spotify_fallback or not spotify_id else "direct",
-            "ytm_link_kind": "search" if ytm_fallback or not preferred_ytm_id else "direct",
+            "spotify_link_kind": "direct" if spotify_id else None,
+            "ytm_link_kind": "direct" if preferred_ytm_id else None,
             "confidence": float(confidence),
-            "resolved_via": resolved_via + (
-                "+search-fallback" if spotify_fallback or ytm_fallback else ""
-            ),
+            "resolved_via": resolved_via,
             "resolved_at": time.time(),
             "artwork_url": metadata.get("artwork_url"),
             "source_video_type": metadata.get("video_type"),
@@ -665,8 +656,6 @@ class TrackResolver:
                 ytm_ids=[],
                 direct_confidence=0.25,
                 resolved_via="fallback",
-                spotify_fallback=not bool(source_id),
-                ytm_fallback=True,
             )
         else:
             source = {
@@ -683,7 +672,6 @@ class TrackResolver:
                 ytm_ids=[source_id] if source_id else [],
                 direct_confidence=0.25,
                 resolved_via="fallback",
-                spotify_fallback=True,
             )
         return ResolvedTrack(identity, False)
 
@@ -703,7 +691,7 @@ class TrackResolver:
         expires_at = None
         if not resolved.cache_is_direct:
             ttl = (
-                SEARCH_CACHE_TTL_S
+                PARTIAL_CACHE_TTL_S
                 if identity.get("confidence", 0) >= 0.4
                 else NEGATIVE_CACHE_TTL_S
             )

@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import uuid
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Optional
@@ -225,7 +227,7 @@ def _preview_embed(
 
 
 class VoteAllocationButton(discord.ui.Button):
-    def __init__(self, cog, week_start, song_number, points, disabled=False):
+    def __init__(self, cog, week_start, song_number, points, disabled=False, generation=None):
         label = (
             "Remove vote"
             if points is None
@@ -241,6 +243,7 @@ class VoteAllocationButton(discord.ui.Button):
         self.week_start = week_start
         self.song_number = song_number
         self.points = points
+        self.generation = generation
 
     async def callback(self, interaction):
         await self.cog._save_button_vote(
@@ -248,11 +251,12 @@ class VoteAllocationButton(discord.ui.Button):
             self.week_start,
             self.song_number,
             self.points,
+            generation=self.generation,
         )
 
 
 class VoteAllocationView(discord.ui.View):
-    def __init__(self, cog, week_start, song_number, disabled=False):
+    def __init__(self, cog, week_start, song_number, disabled=False, generation=None):
         super().__init__(timeout=300)
         for points in (1, 2, 3, None):
             self.add_item(
@@ -262,6 +266,7 @@ class VoteAllocationView(discord.ui.View):
                     song_number,
                     points,
                     disabled=disabled,
+                    generation=generation,
                 )
             )
 
@@ -269,21 +274,22 @@ class VoteAllocationView(discord.ui.View):
 if hasattr(discord.ui, "DynamicItem"):
     class PlaylistVoteButton(
         discord.ui.DynamicItem[discord.ui.Button],
-        template=r"^mlv:(?P<week_start>\d{4}-\d{2}-\d{2}):(?P<song_number>\d+)$",
+        template=r"^mlv:(?P<week_start>\d{4}-\d{2}-\d{2}):(?P<song_number>\d+)(?::(?P<generation>[0-9a-f]{12}))?$",
     ):
-        def __init__(self, week_start, song_number):
+        def __init__(self, week_start, song_number, generation=None):
             self.week_start = week_start
             self.song_number = song_number
+            self.generation = generation
             button = discord.ui.Button(
                 label="Vote",
                 style=discord.ButtonStyle.primary,
-                custom_id=f"mlv:{week_start}:{song_number}",
+                custom_id=f"mlv:{week_start}:{song_number}" + (f":{generation}" if generation else ""),
             )
             super().__init__(button)
 
         @classmethod
         async def from_custom_id(cls, _interaction, _item, match):
-            return cls(match["week_start"], int(match["song_number"]))
+            return cls(match["week_start"], int(match["song_number"]), match["generation"])
 
         async def callback(self, interaction):
             cog = interaction.client.get_cog("musicleague")
@@ -303,6 +309,7 @@ if hasattr(discord.ui, "DynamicItem"):
                 interaction,
                 self.week_start,
                 self.song_number,
+                generation=self.generation,
             )
 
     class SubmitSongButton(
@@ -396,6 +403,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     def __init__(self, bot):
         self.bot = bot
         self._dynamic_items_registered = False
+        self._announcement_locks = {}
         self.track_resolver = TrackResolver()
         self.config = Config.get_conf(self, identifier=817362450991, force_registration=True)
         self.config.register_guild(
@@ -549,11 +557,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
         if self._dynamic_items_registered:
             self.bot.remove_dynamic_items(PlaylistVoteButton, SubmitSongButton)
 
-    async def _lookup_track(self, guild, url, identity=None, force=False):
+    async def _lookup_track(self, guild, url, identity=None, force=False, cache=None):
         guild_config = self.config.guild(guild)
-        cache = dict(await guild_config.track_identity_cache())
+        persist_cache = cache is None
+        if cache is None:
+            cache = dict(await guild_config.track_identity_cache())
         resolved, error = await self.track_resolver.resolve(url, cache, force=force)
-        await guild_config.track_identity_cache.set(cache)
+        if persist_cache:
+            await guild_config.track_identity_cache.set(cache)
         return resolved, error
 
     async def _persist_resolved_identity(
@@ -726,9 +737,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             for label, url in links:
                 emoji_name = {
                     "Listen on Spotify": "Spotify",
-                    "Search on Spotify": "Spotify",
                     "Listen on YouTube Music": "Youtube",
-                    "Search on YouTube Music": "Youtube",
                 }.get(label)
                 emoji = self._service_emoji(guild, emoji_name) if emoji_name else ""
                 formatted_links.append(
@@ -748,6 +757,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         preview=False,
         guild=None,
         banner_media=None,
+        generation=None,
     ):
         if not self._components_v2_available():
             raise RuntimeError(
@@ -878,7 +888,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                         disabled=True,
                     )
                     if preview
-                    else PlaylistVoteButton(week_start, number)
+                    else PlaylistVoteButton(week_start, number, generation)
                 )
                 artwork = song.get("artwork_url")
                 if self._is_https_url(artwork):
@@ -932,6 +942,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         submissions,
         prompt=None,
         timezone_name="UTC",
+        generation=None,
     ):
         if not self._components_v2_available():
             await self._send_embed(
@@ -953,6 +964,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 deadline,
                 guild=ctx.guild,
                 banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                generation=generation,
             )
         except RuntimeError:
             LOGGER.exception(
@@ -977,7 +989,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 send_kwargs["file"] = _banner_file()
             await ctx.send(**send_kwargs)
 
-    async def _show_vote_options(self, interaction, week_start, song_number):
+    async def _show_vote_options(self, interaction, week_start, song_number, generation=None):
         guild = interaction.guild
         if guild is None:
             await self._respond_with_embed(
@@ -1005,17 +1017,18 @@ class MusicLeague(commands.Cog, name="musicleague"):
             rounds = await self.config.guild(guild).rounds()
             round_data = rounds.get(week_start)
             submissions = round_data.get("submissions", []) if round_data else []
-            if song_number < 1 or song_number > len(submissions):
+            if round_data and round_data.get("generation") != generation:
+                response = "This playlist is from before the game was restarted."
+                title = "⚠️ Playlist expired"
+                colour = EMBED_WARNING
+            elif song_number < 1 or song_number > len(submissions):
                 response = "That song is no longer in the current playlist."
                 title = "⚠️ Song unavailable"
                 colour = EMBED_WARNING
             else:
                 song = submissions[song_number - 1]
                 if str(song["user_id"]) == str(interaction.user.id):
-                    response = (
-                        "## Your song is off limits\n\n"
-                        "Give those points to another entry you love!"
-                    )
+                    response = "Give those points to another entry you love!"
                     title = "Your song is off limits"
                     colour = EMBED_WARNING
                 else:
@@ -1036,7 +1049,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                         f"**On this song:** {current_points} point(s)\n\n"
                         "Your choices stay private until the round wraps."
                     )
-                    view = VoteAllocationView(self, week_start, song_number)
+                    view = VoteAllocationView(self, week_start, song_number, generation=generation)
                     title = "🗳️ Cast your vote"
                     colour = EMBED_ACCENT
 
@@ -1052,6 +1065,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         week_start,
         song_number,
         points,
+        generation=None,
     ):
         guild = interaction.guild
         if guild is None:
@@ -1082,6 +1096,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 current_round = rounds.get(week_start)
                 if current_round is None:
                     error = "That playlist is no longer available."
+                elif current_round.get("generation") != generation:
+                    error = "This playlist is from before the game was restarted."
                 elif points is None:
                     error, response = remove_vote(
                         current_round,
@@ -1152,6 +1168,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 notification_role=role_mention,
                 guild=guild,
                 banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                generation=round_data.get("generation"),
             )
         except RuntimeError:
             LOGGER.exception(
@@ -1259,9 +1276,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
         timezone_name = await guild_config.timezone()
         local_now = datetime.now(pytz.timezone(timezone_name))
         week_start, phase = get_week_start_and_phase(local_now.date())
-        legacy_submissions = await guild_config.submissions()
-
         async with guild_config.rounds() as rounds:
+            legacy_submissions = await guild_config.submissions()
             current_round = rounds.setdefault(
                 week_start,
                 {
@@ -1283,15 +1299,19 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     for song in legacy_submissions
                     if song["user_id"] not in existing_user_ids
                 )
-
-        if legacy_submissions:
-            await guild_config.submissions.set([])
+                await guild_config.submissions.set([])
 
         if round_override in {"submissions", "voting"}:
             phase = round_override
         return week_start, phase, timezone_name
 
     async def _announce_phase(self, guild, force_phase=None, force_week_start=None):
+        async with self._announcement_locks.setdefault(guild.id, asyncio.Lock()):
+            return await self._announce_phase_unlocked(guild, force_phase, force_week_start)
+
+    async def _announce_phase_unlocked(
+        self, guild, force_phase=None, force_week_start=None, notify=True
+    ):
         week_start, phase, timezone_name = await self._get_weekly_state(guild)
         if force_week_start is not None:
             week_start = force_week_start
@@ -1338,7 +1358,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             return True
 
         role_id = await guild_config.notification_role_id()
-        role = guild.get_role(role_id) if role_id is not None else None
+        role = guild.get_role(role_id) if notify and role_id is not None else None
         allowed_mentions = (
             discord.AllowedMentions(roles=[role], everyone=False, users=False)
             if role is not None
@@ -1583,16 +1603,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "album": "Whenever You Need Somebody",
                 "spotify_url": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
                 "youtube_music_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+                "spotify_link_kind": "direct",
+                "ytm_link_kind": "direct",
             },
             {
                 "user_id": 990002,
                 "title": "A Little More Daylight",
                 "artist": "The Sunroom",
                 "album": "Open Curtains",
-                "spotify_url": "https://open.spotify.com/search/A%20Little%20More%20Daylight",
-                "youtube_music_url": "https://music.youtube.com/search?q=A+Little+More+Daylight",
-                "spotify_link_kind": "search",
-                "ytm_link_kind": "search",
             },
             {
                 "user_id": 990003,
@@ -1658,7 +1676,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await post(
             _preview_embed(
                 "Your song is off limits",
-                "## Your song is off limits\n\n"
                 "Give those points to another entry you love!",
                 when="When you click Vote on your own song.",
                 visibility="Ephemeral to the voter.",
@@ -2184,6 +2201,69 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ephemeral=True,
         )
 
+    @musicleague.command(name="restart")
+    @commands.admin_or_permissions(administrator=True)
+    async def restart(self, ctx, confirm: bool = False):
+        """Clear this server's game history and reopen submissions for testing."""
+        if not confirm:
+            await self._send_embed(
+                ctx,
+                "⚠️ Confirm restart",
+                "This permanently clears all Music League rounds, submissions, votes, "
+                "themes and cached track identities for this server. Run "
+                "`/musicleague restart confirm:True` to continue. Settings are kept.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+
+        if ctx.interaction is not None:
+            await ctx.defer(ephemeral=True)
+        guild_config = self.config.guild(ctx.guild)
+        timezone_name = await guild_config.timezone()
+        local_now = datetime.now(pytz.timezone(timezone_name))
+        week_start, scheduled_phase = get_week_start_and_phase(local_now.date())
+        async with self._announcement_locks.setdefault(ctx.guild.id, asyncio.Lock()):
+            async with guild_config.rounds() as rounds:
+                await guild_config.submissions.set([])
+                await guild_config.track_identity_cache.set({})
+                rounds.clear()
+                rounds[week_start] = {
+                    "announced_phase": None,
+                    "prompt": None,
+                    "submissions": [],
+                    "votes": {},
+                    "phase_override": "submissions" if scheduled_phase == "voting" else None,
+                    "generation": uuid.uuid4().hex[:12],
+                }
+            announced = await self._announce_phase_unlocked(ctx.guild, notify=False)
+        LOGGER.info(
+            "Admin %s restarted Music League for guild %s",
+            ctx.author.id,
+            ctx.guild.id,
+        )
+        response = (
+            "Game history has been cleared and submissions are open. Server settings "
+            "were kept. Old playlist vote buttons have expired."
+        )
+        if scheduled_phase == "voting":
+            response += (
+                " Submissions will remain open this week until an admin uses "
+                "`/musicleague triggerphase voting`."
+            )
+        if not announced:
+            response += (
+                " The new phase could not be announced; check the configured "
+                "announcement channel and permissions."
+            )
+        await self._send_embed(
+            ctx,
+            "✅ Music League restarted" if announced else "⚠️ Music League restarted",
+            response,
+            colour=EMBED_SUCCESS if announced else EMBED_WARNING,
+            ephemeral=True,
+        )
+
     @musicleague.command(name="triggerphase")
     @commands.admin_or_permissions(manage_guild=True)
     async def trigger_phase(self, ctx, phase: str):
@@ -2271,7 +2351,12 @@ class MusicLeague(commands.Cog, name="musicleague"):
         if parsed.get("error"):
             return "⚠️ Invalid song link", parsed["error"], EMBED_WARNING
 
-        resolved, resolution_error = await self._lookup_track(guild, url)
+        guild_config = self.config.guild(guild)
+        async with guild_config.rounds() as rounds:
+            generation = rounds[week_start].get("generation")
+        cache = dict(await guild_config.track_identity_cache())
+        original_cache = dict(cache)
+        resolved, resolution_error = await self._lookup_track(guild, url, cache=cache)
         if resolution_error or resolved is None:
             return (
                 "⚠️ Invalid song link",
@@ -2279,12 +2364,23 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 EMBED_WARNING,
             )
         await self.track_resolver.enrich_isrc(resolved)
-        await self._persist_resolved_identity(guild, resolved)
-        guild_config = self.config.guild(guild)
         scope = await guild_config.duplicate_scope()
         same_work_policy = await guild_config.same_work_policy()
 
         async with guild_config.rounds() as rounds:
+            if rounds.get(week_start, {}).get("generation") != generation:
+                return (
+                    "⚠️ Submission not saved",
+                    "The game was restarted while your song was being processed. "
+                    "Please submit it again.",
+                    EMBED_WARNING,
+                )
+            updated_cache = dict(await guild_config.track_identity_cache())
+            updated_cache.update(
+                (key, value) for key, value in cache.items() if original_cache.get(key) != value
+            )
+            await guild_config.track_identity_cache.set(updated_cache)
+            await self._persist_resolved_identity(guild, resolved)
             submissions = rounds[week_start]["submissions"]
             duplicate_candidates = submissions
             if scope == "league":
@@ -2367,14 +2463,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "\n\n**Different-version warning:** this appears to be a different "
                 "version of a song already submitted."
             )
-        if (
-            resolved.get("spotify_link_kind") == "search"
-            or resolved.get("ytm_link_kind") == "search"
-        ):
-            response += (
-                "\n\n**Search fallback:** at least one direct match could not be "
-                "verified. The playlist will label that provider as a search."
-            )
         return title, response, EMBED_SUCCESS
 
     @musicleague.command()
@@ -2405,7 +2493,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command(name="upgradelink")
     async def upgrade_link(self, ctx, spotify_url: str):
-        """Replace a search-kind Spotify link with a verified direct track link."""
+        """Add a verified Spotify track link to your submission."""
         parsed = parse_music_link(spotify_url)
         if parsed.get("platform") not in {"spotify", "spotify_short"}:
             await self._send_embed(
@@ -2565,12 +2653,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
             submissions = current_round["submissions"]
             await self._enrich_submissions(ctx.guild, submissions)
             prompt = current_round.get("prompt")
+            generation = current_round.get("generation")
         await self._send_playlist(
             ctx,
             week_start,
             submissions,
             prompt,
             timezone_name,
+            generation,
         )
 
     @musicleague.command()
