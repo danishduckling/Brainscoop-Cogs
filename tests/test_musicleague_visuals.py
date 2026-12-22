@@ -164,20 +164,45 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
         ctx = MagicMock()
         ctx.send = AsyncMock()
-        ctx.guild.emojis = []
+        spotify = MagicMock()
+        spotify.name = "Spotify"
+        spotify.__str__.return_value = "<:Spotify:123>"
+        youtube = MagicMock()
+        youtube.name = "Youtube"
+        youtube.__str__.return_value = "<:Youtube:456>"
+        ctx.guild.emojis = [spotify, youtube]
         await self.cog.preview_messages(ctx)
         banner_count = 0
+        texts = []
         for call in ctx.send.await_args_list:
             kwargs = call.kwargs
             view = kwargs["view"]
             for item in view.walk_children():
                 if isinstance(item, discord.ui.Button):
                     self.assertTrue(item.disabled)
+                if isinstance(item, discord.ui.TextDisplay):
+                    texts.append(item.content)
             for file in kwargs.get("files", []):
                 self.assertEqual(file.filename, "music-league-banner.png")
                 banner_count += 1
                 file.close()
         self.assertEqual(banner_count, 3)
+        playlist = "\n".join(texts)
+        for label in ("Listen on Spotify", "Search on Spotify"):
+            self.assertIn(f"<:Spotify:123> [{label}]", playlist)
+        for label in ("Listen on YouTube Music", "Search on YouTube Music"):
+            self.assertIn(f"<:Youtube:456> [{label}]", playlist)
+
+    def test_service_links_remain_readable_without_custom_emoji(self):
+        song = {
+            "title": "Song",
+            "spotify_url": "https://open.spotify.com/track/abc",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+        }
+        guild = MagicMock(emojis=[])
+        text = self.cog._submission_component_text(1, song, guild)
+        self.assertIn("[Listen on Spotify]", text)
+        self.assertIn("[Listen on YouTube Music]", text)
 
     async def test_submission_rejects_other_providers_even_when_forced(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "submissions", "UTC"))

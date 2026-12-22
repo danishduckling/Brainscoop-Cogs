@@ -98,7 +98,9 @@ announcement gives the weekly theme a prominent
 headline, breaks the instructions into short sections, and shows a live
 submission deadline. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
-next step easy to spot.
+next step easy to spot. Playlist service links use the server's custom
+`Spotify` and `Youtube` emoji when available; the link labels remain readable
+without them. `/musicleague preview` includes sample direct and search links.
 
 Music League accepts individual Spotify tracks and YouTube or YouTube Music
 videos only. Spotify short links must resolve to a Spotify track; if they
