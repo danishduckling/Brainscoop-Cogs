@@ -74,6 +74,35 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.songs[0]["artwork_url"] = "https://example.com/album.png"
 
+    async def test_submit_button_checks_current_round_before_opening_modal(self):
+        interaction = MagicMock()
+        interaction.user.id = 1
+        interaction.client.get_cog.return_value = self.cog
+        interaction.response.send_modal = AsyncMock()
+        self.cog._respond_with_embed = AsyncMock()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.rounds = AsyncMock(
+            return_value={"2026-12-20": {"submissions": [{"user_id": 1}]}}
+        )
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-20", "submissions", "UTC")
+        )
+        button = self.module.SubmitSongButton()
+        await button.callback(interaction)
+        interaction.response.send_modal.assert_not_awaited()
+        self.assertIn("Already submitted", self.cog._respond_with_embed.await_args.args[1].title)
+        self.assertTrue(self.cog._respond_with_embed.await_args.kwargs["ephemeral"])
+
+        interaction.user.id = 2
+        await button.callback(interaction)
+        interaction.response.send_modal.assert_awaited_once()
+
+        interaction.response.send_modal.reset_mock()
+        self.cog._get_weekly_state.return_value = ("2026-12-20", "voting", "UTC")
+        await button.callback(interaction)
+        interaction.response.send_modal.assert_not_awaited()
+        self.assertIn("closed", self.cog._respond_with_embed.await_args.args[1].title)
+
     async def test_playlist_attaches_banner_only_to_first_page(self):
         ctx = MagicMock()
         ctx.send = AsyncMock()

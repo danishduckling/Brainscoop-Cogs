@@ -96,7 +96,9 @@ and the first playlist page; other content uses native Discord text and controls
 rather than generated graphics. The submissions
 announcement gives the weekly theme a prominent
 headline, breaks the instructions into short sections, and shows a live
-submission deadline. Playlist entries retain their artwork thumbnails where
+submission deadline. The submission button privately tells players who have
+already submitted to use `/musicleague submit` if they want to replace their
+song. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
 next step easy to spot. Playlist service links use the server's custom
 `Spotify` and `Youtube` emoji when available; the link labels remain readable

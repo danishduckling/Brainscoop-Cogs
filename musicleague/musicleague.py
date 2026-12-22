@@ -353,6 +353,32 @@ if hasattr(discord.ui, "DynamicItem"):
                     ephemeral=True,
                 )
                 return
+            week_start, phase, _ = await cog._get_weekly_state(interaction.guild)
+            if phase != "submissions":
+                await cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed(
+                        "Submissions are closed",
+                        "Submissions will reopen next round.",
+                        EMBED_WARNING,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            rounds = await cog.config.guild(interaction.guild).rounds()
+            submissions = rounds.get(week_start, {}).get("submissions", [])
+            if any(song.get("user_id") == interaction.user.id for song in submissions):
+                await cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed(
+                        "Already submitted",
+                        "You've already submitted a song this round. "
+                        "To replace it, use `/musicleague submit`.",
+                        EMBED_WARNING,
+                    ),
+                    ephemeral=True,
+                )
+                return
             await interaction.response.send_modal(
                 SubmitSongModal(cog, interaction.guild.id)
             )
