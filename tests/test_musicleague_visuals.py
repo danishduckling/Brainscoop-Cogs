@@ -691,6 +691,140 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback.identity["spotify_url"], "https://open.spotify.com/track/abc123")
         self.assertIsNone(fallback.identity["ytm_url"])
 
+    @staticmethod
+    def _spotapi_track(track_id, title="Midnight Song", duration=200, artist="Artist"):
+        return types.SimpleNamespace(
+            id=track_id,
+            name=title,
+            artists=types.SimpleNamespace(
+                items=[types.SimpleNamespace(profile=types.SimpleNamespace(name=artist))]
+            ),
+            album_of_track=None,
+            duration=types.SimpleNamespace(total_milliseconds=duration * 1000),
+        )
+
+    def _spotapi_fixture(self, tracks, verified=None, error=None):
+        spotify = MagicMock(get=AsyncMock(return_value=verified))
+        provider_class = self.module.TrackResolver._ensure_clients.__globals__[
+            "SpotAPISpotifyProvider"
+        ]
+        provider = provider_class(spotify)
+        catalogue = MagicMock()
+        catalogue.__aenter__ = AsyncMock(return_value=catalogue)
+        catalogue.close = AsyncMock()
+        catalogue.search = AsyncMock(
+            return_value=types.SimpleNamespace(tracks=tracks), side_effect=error
+        )
+        spotapi = types.ModuleType("spotapi")
+        spotapi.Catalogue = MagicMock(return_value=catalogue)
+        spotapi.SpotAPIError = type("SpotAPIError", (Exception,), {})
+        return provider, spotify, catalogue, spotapi
+
+    async def test_spotapi_fallback_verifies_and_reuses_catalogue(self):
+        source = {"title": "Midnight Song", "artists": ["Artist"], "duration_s": 200}
+        verified = dict(source, spotify_id="good123")
+        provider, spotify, catalogue, spotapi = self._spotapi_fixture(
+            [self._spotapi_track("wrong123", "Unrelated"), self._spotapi_track("good123")],
+            verified,
+        )
+        with patch.dict(sys.modules, {"spotapi": spotapi}):
+            first = await provider.get(source)
+            second = await provider.get(source)
+            await provider.close()
+        self.assertEqual(first["spotify_id"], "good123")
+        self.assertEqual(second["confidence"], 1.0)
+        spotify.get.assert_awaited_with("good123")
+        catalogue.search.assert_awaited_with("artist midnight song", types="track", limit=5)
+        spotapi.Catalogue.assert_called_once()
+        catalogue.close.assert_awaited_once()
+
+    async def test_spotapi_rejects_ambiguous_and_incompatible_candidates(self):
+        source = {"title": "Midnight Song", "artists": ["Artist"], "duration_s": 200}
+        for tracks in (
+            [
+                self._spotapi_track("one", "Midnight Song"),
+                self._spotapi_track("two", "Midnight Songs"),
+            ],
+            [self._spotapi_track("live", "Midnight Song (Live)")],
+            [self._spotapi_track("long", duration=210)],
+        ):
+            with self.subTest(tracks=tracks):
+                provider, spotify, _, spotapi = self._spotapi_fixture(tracks)
+                with patch.dict(sys.modules, {"spotapi": spotapi}):
+                    self.assertIsNone(await provider.get(source))
+                    await provider.close()
+                spotify.get.assert_not_awaited()
+
+    async def test_spotapi_requires_independent_embed_verification(self):
+        source = {"title": "Midnight Song", "artists": ["Artist"], "duration_s": 200}
+        for verified in (None, dict(source, title="Different Song", spotify_id="good123")):
+            with self.subTest(verified=verified):
+                provider, spotify, _, spotapi = self._spotapi_fixture(
+                    [self._spotapi_track("good123")], verified
+                )
+                with patch.dict(sys.modules, {"spotapi": spotapi}):
+                    self.assertIsNone(await provider.get(source))
+                    await provider.close()
+                spotify.get.assert_awaited_once_with("good123")
+
+    async def test_spotapi_match_is_used_after_existing_providers(self):
+        source = {
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+            "duration_s": 200,
+            "video_type": "MUSIC_VIDEO_TYPE_ATV",
+            "source": "ytmusicapi",
+        }
+        verified = dict(source, spotify_id="good123")
+        provider, _, _, spotapi = self._spotapi_fixture(
+            [self._spotapi_track("good123")], verified
+        )
+        resolver = self.module.TrackResolver()
+        resolver.youtube_music = MagicMock(get=AsyncMock(return_value=dict(source)))
+        resolver.listenbrainz = MagicMock(get=AsyncMock(return_value=None))
+        resolver.musicbrainz = MagicMock(get=AsyncMock(return_value=None))
+        resolver.spotapi = provider
+        with patch.dict(sys.modules, {"spotapi": spotapi}):
+            result = await resolver._resolve_parsed(
+                {"platform": "youtube", "source_id": "video123"}
+            )
+            await provider.close()
+        resolver.listenbrainz.get.assert_awaited_once()
+        resolver.musicbrainz.get.assert_awaited_once()
+        self.assertEqual(result.identity["spotify_url"], "https://open.spotify.com/track/good123")
+        self.assertEqual(result.identity["resolved_via"], "ytmusic+spotapi")
+        self.assertTrue(result.cache_is_direct)
+
+    async def test_spotapi_missing_or_failing_preserves_source_only(self):
+        source = {
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+            "duration_s": 200,
+            "video_type": "MUSIC_VIDEO_TYPE_ATV",
+            "source": "ytmusicapi",
+        }
+        provider, _, catalogue, spotapi = self._spotapi_fixture([])
+        resolver = self.module.TrackResolver()
+        resolver.youtube_music = MagicMock(get=AsyncMock(return_value=dict(source)))
+        resolver.listenbrainz = MagicMock(get=AsyncMock(return_value=None))
+        resolver.musicbrainz = MagicMock(get=AsyncMock(return_value=None))
+        resolver.spotapi = provider
+        with patch.dict(sys.modules, {"spotapi": None}):
+            result = await resolver._resolve_parsed(
+                {"platform": "youtube", "source_id": "video123"}
+            )
+        self.assertIsNone(result.identity["spotify_url"])
+        self.assertIsNotNone(result.identity["ytm_url"])
+        catalogue.search.side_effect = spotapi.SpotAPIError("unavailable")
+        with patch.dict(sys.modules, {"spotapi": spotapi}):
+            with self.assertLogs("red.brainscoop-cogs.musicleague.resolver", level="WARNING"):
+                result = await resolver._resolve_parsed(
+                    {"platform": "youtube", "source_id": "video123"}
+                )
+            await provider.close()
+        self.assertIsNone(result.identity["spotify_url"])
+        self.assertIsNotNone(result.identity["ytm_url"])
+
     async def test_restart_requires_confirmation(self):
         self.cog.config = MagicMock()
         self.cog._send_embed = AsyncMock()
