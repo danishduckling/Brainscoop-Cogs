@@ -403,6 +403,8 @@ def score_track_match(source, candidate, source_video_type=None, candidate_video
     title_similarity = _text_similarity(
         source_parts["base_title"], candidate_parts["base_title"]
     )
+    full_title_similarity = _text_similarity(source.get("title"), candidate.get("title"))
+    title_similarity = max(title_similarity, full_title_similarity)
     source_artists = set(source_parts["normalized_artists"])
     candidate_artists = set(candidate_parts["normalized_artists"])
     artist_union = source_artists | candidate_artists

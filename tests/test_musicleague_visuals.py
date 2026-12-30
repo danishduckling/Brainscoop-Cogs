@@ -612,9 +612,36 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             "spotify_url": "https://open.spotify.com/track/abc",
             "ytm_url": "https://music.youtube.com/watch?v=video123",
             "confidence": 0.87,
+            "source_confidence": 0.95,
+            "cross_platform_confidence": 0.87,
             "resolved_via": "ytmusic+listenbrainz",
         }
-        self.cog._lookup_track = AsyncMock(return_value=(identity, None))
+        async def lookup(*args, **kwargs):
+            kwargs["diagnostics"].update(
+                {
+                    "youtube_music_match_scores": [
+                        {
+                            "candidate": {
+                                "title": "Wrong version",
+                                "ytm_video_id": "wrong",
+                            },
+                            "score": 0.72,
+                            "selected": False,
+                        },
+                        {
+                            "candidate": {
+                                "title": "Song",
+                                "ytm_video_id": "video123",
+                            },
+                            "score": 0.87,
+                            "selected": True,
+                        },
+                    ]
+                }
+            )
+            return identity, None
+
+        self.cog._lookup_track = AsyncMock(side_effect=lookup)
         ctx = MagicMock()
         ctx.guild = MagicMock()
         ctx.interaction = MagicMock()
@@ -624,9 +651,12 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         lookup = self.cog._lookup_track.await_args
         self.assertEqual(lookup.kwargs["cache"], {})
         self.assertTrue(lookup.kwargs["force"])
+        self.assertIn("diagnostics", lookup.kwargs)
         call = ctx.send.await_args
         self.assertIn("87.0%", call.kwargs["embed"].description)
         self.assertIn("Cross-platform match: **Yes**", call.kwargs["embed"].description)
+        self.assertIn("Wrong version", call.kwargs["embed"].description)
+        self.assertIn("72.0%, rejected", call.kwargs["embed"].description)
         self.assertTrue(call.kwargs["ephemeral"])
         self.assertEqual(
             call.kwargs["file"].filename,

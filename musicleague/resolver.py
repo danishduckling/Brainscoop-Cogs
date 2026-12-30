@@ -15,6 +15,7 @@ from red_commons.logging import getLogger
 from .logic import (
     normalize_track_parts,
     parse_music_link,
+    score_track_match,
     select_audio_version,
     select_best_track_match,
     split_video_title,
@@ -29,7 +30,7 @@ DIRECT_CACHE_TTL_S = None
 PARTIAL_CACHE_TTL_S = 24 * 60 * 60
 NEGATIVE_CACHE_TTL_S = 60 * 60
 # Bump when matching improves so earlier misses are retried immediately.
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 USER_AGENT = (
     "BrainscoopMusicLeague/1.0 "
     "(https://github.com/danishduckling/Brainscoop-Cogs)"
@@ -294,7 +295,7 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
 
 
 class SpotifyCounterpartProvider:
-    async def get(self, metadata):
+    async def get(self, metadata, diagnostics=None):
         raise NotImplementedError
 
 
@@ -308,7 +309,7 @@ class ListenBrainzSpotifyProvider(SpotifyCounterpartProvider):
         self.http = http
         self.spotify = spotify
 
-    async def get(self, metadata):
+    async def get(self, metadata, diagnostics=None):
         artists = metadata.get("artists") or []
         title = re.sub(r"\s*[\[(][^)\]]*[\])]", "", str(metadata.get("title") or "")).strip()
         if not artists or not title:
@@ -328,6 +329,15 @@ class ListenBrainzSpotifyProvider(SpotifyCounterpartProvider):
         for spotify_id in spotify_ids[: self.MAX_CANDIDATES]:
             candidate = await self.spotify.get(spotify_id)
             selected = select_best_track_match(metadata, [candidate]) if candidate else None
+            if diagnostics is not None:
+                diagnostics["candidates"].append(
+                    {
+                        "provider": "listenbrainz",
+                        "candidate": dict(candidate) if candidate else None,
+                        "score": score_track_match(metadata, candidate) if candidate else None,
+                        "selected": bool(selected),
+                    }
+                )
             if selected:
                 candidate["confidence"] = selected[1]
                 return candidate
@@ -339,7 +349,7 @@ class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
         self.http = http
         self.spotify = spotify
 
-    async def get(self, metadata):
+    async def get(self, metadata, diagnostics=None):
         video_id = metadata.get("ytm_video_id")
         if not video_id:
             return None
@@ -398,6 +408,19 @@ class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
             if spotify_metadata:
                 candidates.append(spotify_metadata)
         selected = select_best_track_match(metadata, candidates)
+        if diagnostics is not None:
+            for candidate in candidates:
+                diagnostics["candidates"].append(
+                    {
+                        "provider": "musicbrainz",
+                        "candidate": dict(candidate),
+                        "score": score_track_match(metadata, candidate),
+                        "selected": bool(
+                            selected
+                            and selected[0].get("spotify_id") == candidate.get("spotify_id")
+                        ),
+                    }
+                )
         if selected is None:
             return None
         candidate, confidence = selected
@@ -427,7 +450,7 @@ class SpotAPISpotifyProvider(SpotifyCounterpartProvider):
                 self.catalogue = catalogue
             return await self.catalogue.search(query, types="track", limit=self.MAX_CANDIDATES)
 
-    async def get(self, metadata):
+    async def get(self, metadata, diagnostics=None):
         parts = normalize_track_parts(
             metadata.get("title"), metadata.get("artists"), metadata.get("album")
         )
@@ -469,12 +492,36 @@ class SpotAPISpotifyProvider(SpotifyCounterpartProvider):
                 }
             )
         selected = select_best_track_match(metadata, candidates)
+        if diagnostics is not None:
+            for candidate in candidates:
+                diagnostics["candidates"].append(
+                    {
+                        "provider": "spotapi",
+                        "candidate": dict(candidate),
+                        "score": score_track_match(metadata, candidate),
+                        "selected": bool(
+                            selected
+                            and selected[0].get("spotify_id") == candidate.get("spotify_id")
+                        ),
+                    }
+                )
         if selected is None:
             return None
 
         verified = await self.spotify.get(selected[0]["spotify_id"])
         verified_match = select_best_track_match(metadata, [verified]) if verified else None
         if verified_match is None:
+            if diagnostics is not None:
+                selected_id = selected[0].get("spotify_id")
+                for item in diagnostics["candidates"]:
+                    candidate = item.get("candidate") or {}
+                    if (
+                        item.get("provider") == "spotapi"
+                        and candidate.get("spotify_id") == selected_id
+                        and item.get("selected")
+                    ):
+                        item["selected"] = False
+                        item["rejection"] = "Spotify embed verification failed"
             return None
         verified["confidence"] = min(selected[1], verified_match[1])
         return verified
@@ -556,9 +603,11 @@ class TrackResolver:
             if self.session is not None and not self.session.closed:
                 await self.session.close()
 
-    async def resolve(self, url, cache, force=False):
+    async def resolve(self, url, cache, force=False, diagnostics=None):
         await self._ensure_clients()
         parsed = await self._parse_and_follow_short_url(url)
+        if diagnostics is not None:
+            diagnostics["parsed"] = dict(parsed)
         if parsed.get("error"):
             return None, parsed["error"]
 
@@ -569,7 +618,7 @@ class TrackResolver:
                 return cached, None
 
         try:
-            resolved = await self._resolve_parsed(parsed)
+            resolved = await self._resolve_parsed(parsed, diagnostics=diagnostics)
         except (
             aiohttp.ClientError,
             asyncio.TimeoutError,
@@ -610,16 +659,39 @@ class TrackResolver:
             }
         return parsed
 
-    async def _resolve_parsed(self, parsed):
+    async def _resolve_parsed(self, parsed, diagnostics=None):
         if parsed["platform"] == "spotify_short":
             return self._fallback_identity(parsed)
         if parsed["platform"] == "spotify":
             source = await self.spotify.get(parsed["source_id"])
+            if diagnostics is not None:
+                diagnostics["source_metadata"] = dict(source) if source else None
             if not source:
                 identity = self._fallback_identity(parsed).identity
                 return ResolvedTrack(identity, False)
             candidates = await self.youtube_music.search(source)
+            if diagnostics is not None:
+                diagnostics["youtube_music_candidates"] = [
+                    dict(candidate) for candidate in candidates
+                ]
             selected = select_best_track_match(source, candidates)
+            if diagnostics is not None:
+                scored = []
+                for candidate in candidates:
+                    scored.append(
+                        {
+                            "candidate": dict(candidate),
+                            "score": score_track_match(source, candidate),
+                            "selected": bool(
+                                selected and selected[0].get("ytm_video_id")
+                                == candidate.get("ytm_video_id")
+                            ),
+                        }
+                    )
+                diagnostics["youtube_music_match_scores"] = scored
+                diagnostics["youtube_music_selected"] = (
+                    dict(selected[0]) if selected else None
+                )
             spotify_id = parsed["source_id"]
             ytm_id = selected[0].get("ytm_video_id") if selected else None
             return ResolvedTrack(
@@ -654,7 +726,13 @@ class TrackResolver:
                     video_type="MUSIC_VIDEO_TYPE_ATV",
                 )
 
-        spotify_match, provider = await self._find_spotify(source)
+        spotify_diagnostics = None
+        if diagnostics is not None:
+            spotify_diagnostics = {"providers": [], "candidates": []}
+            diagnostics["spotify_lookup"] = spotify_diagnostics
+        spotify_match, provider = await self._find_spotify(
+            source, diagnostics=spotify_diagnostics
+        )
         if spotify_match:
             source.update(
                 {
@@ -700,7 +778,7 @@ class TrackResolver:
                 return audio
         return None
 
-    async def _find_spotify(self, source):
+    async def _find_spotify(self, source, diagnostics=None):
         for name, provider in (
             ("listenbrainz", self.listenbrainz),
             ("musicbrainz", self.musicbrainz),
@@ -708,11 +786,25 @@ class TrackResolver:
         ):
             if provider is None:
                 continue
+            if diagnostics is not None:
+                diagnostics["providers"].append(
+                    {"provider": name, "status": "attempted"}
+                )
             try:
-                match = await provider.get(source)
+                match = (
+                    await provider.get(source, diagnostics=diagnostics)
+                    if diagnostics is not None
+                    else await provider.get(source)
+                )
             except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
                 LOGGER.warning("%s Spotify lookup failed", name, exc_info=True)
+                if diagnostics is not None:
+                    diagnostics["providers"][-1]["status"] = "error"
                 continue
+            if diagnostics is not None:
+                diagnostics["providers"][-1]["status"] = (
+                    "matched" if match else "no accepted match"
+                )
             if match:
                 return match, name
         return None, None
@@ -762,6 +854,9 @@ class TrackResolver:
             confidence = 0.95 if metadata.get("duration_s") is not None else 0.45
         if metadata.get("source") == "youtube_oembed":
             confidence = min(confidence, 0.45)
+        source_confidence = 0.95 if metadata.get("duration_s") is not None else 0.45
+        if metadata.get("source") == "youtube_oembed":
+            source_confidence = min(source_confidence, 0.45)
         return {
             "spotify_id": spotify_id,
             "ytm_video_ids": video_ids,
@@ -777,6 +872,10 @@ class TrackResolver:
             "spotify_link_kind": "direct" if spotify_id else None,
             "ytm_link_kind": "direct" if preferred_ytm_id else None,
             "confidence": float(confidence),
+            "source_confidence": float(source_confidence),
+            "cross_platform_confidence": (
+                float(direct_confidence) if direct_confidence is not None else None
+            ),
             "resolved_via": resolved_via,
             "resolved_at": time.time(),
             "artwork_url": metadata.get("artwork_url"),
