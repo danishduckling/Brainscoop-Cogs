@@ -121,6 +121,23 @@ service's link is shown. Resolution failure never blocks the submission.
 Direct identities are cached persistently; partial matches are retried after
 24 hours and unresolved metadata after one hour.
 
+For an optional additional YouTube-to-Spotify search fallback, install
+`spotapi>=2.1.3,<2.2` into Red's Python environment and reload Music League:
+
+```text
+python -m pip install "spotapi>=2.1.3,<2.2"
+[p]unload musicleague
+[p]load musicleague
+```
+
+SpotAPI 2.1 requires Python 3.11 or newer, uses unofficial Spotify web-player
+interfaces, and is GPL-3.0 licensed. It is not required by the cog. Its
+search results must pass the existing matching rules and Spotify embed
+verification; if it is unavailable or fails, the existing providers and
+source-only submission behavior remain available. Cached partial matches can
+take up to 24 hours to retry; an admin or Game Master can run
+`/musicleague forceresolve member:<member>` for a current submission.
+
 Exact duplicate identities (Spotify ID, YouTube Music video ID, or ISRC) are
 always blocked. Admins can scope duplicate checks to the `round` or `league`
 with `/musicleague duplicatescope` and choose `block`, `warn`, or `off` for

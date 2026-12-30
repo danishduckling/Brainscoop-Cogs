@@ -29,7 +29,7 @@ DIRECT_CACHE_TTL_S = None
 PARTIAL_CACHE_TTL_S = 24 * 60 * 60
 NEGATIVE_CACHE_TTL_S = 60 * 60
 # Bump when matching improves so earlier misses are retried immediately.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 USER_AGENT = (
     "BrainscoopMusicLeague/1.0 "
     "(https://github.com/danishduckling/Brainscoop-Cogs)"
@@ -405,6 +405,81 @@ class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
         return candidate
 
 
+class SpotAPISpotifyProvider(SpotifyCounterpartProvider):
+    MAX_CANDIDATES = 5
+
+    def __init__(self, spotify):
+        self.spotify = spotify
+        self.catalogue = None
+        self.lock = asyncio.Lock()
+
+    async def close(self):
+        async with self.lock:
+            if self.catalogue is not None:
+                await self.catalogue.close()
+                self.catalogue = None
+
+    async def _search(self, catalogue_type, query):
+        async with self.lock:
+            if self.catalogue is None:
+                catalogue = catalogue_type()
+                await catalogue.__aenter__()
+                self.catalogue = catalogue
+            return await self.catalogue.search(query, types="track", limit=self.MAX_CANDIDATES)
+
+    async def get(self, metadata):
+        parts = normalize_track_parts(
+            metadata.get("title"), metadata.get("artists"), metadata.get("album")
+        )
+        if not parts["primary_artist"] or not parts["base_title"]:
+            return None
+        try:
+            from spotapi import Catalogue, SpotAPIError
+        except ModuleNotFoundError as error:
+            if error.name != "spotapi":
+                LOGGER.warning("Optional SpotAPI is unavailable: %s", error)
+            return None
+        except ImportError as error:
+            LOGGER.warning("Optional SpotAPI is unavailable: %s", error)
+            return None
+
+        query = "{} {}".format(parts["primary_artist"], parts["base_title"])
+        try:
+            results = await asyncio.wait_for(self._search(Catalogue, query), timeout=HTTP_TIMEOUT_S)
+        except (SpotAPIError, asyncio.TimeoutError):
+            LOGGER.warning("SpotAPI Spotify search failed for %r", query, exc_info=True)
+            return None
+
+        candidates = []
+        for track in results.tracks:
+            if not re.fullmatch(r"[A-Za-z0-9]+", track.id):
+                continue
+            artists = track.artists.items if track.artists else []
+            candidates.append(
+                {
+                    "spotify_id": track.id,
+                    "title": track.name,
+                    "artists": [artist.profile.name for artist in artists if artist.profile],
+                    "album": track.album_of_track.name if track.album_of_track else None,
+                    "duration_s": (
+                        round(track.duration.total_milliseconds / 1000)
+                        if track.duration is not None
+                        else None
+                    ),
+                }
+            )
+        selected = select_best_track_match(metadata, candidates)
+        if selected is None:
+            return None
+
+        verified = await self.spotify.get(selected[0]["spotify_id"])
+        verified_match = select_best_track_match(metadata, [verified]) if verified else None
+        if verified_match is None:
+            return None
+        verified["confidence"] = min(selected[1], verified_match[1])
+        return verified
+
+
 class DeezerISRCProvider:
     def __init__(self, http):
         self.http = http
@@ -459,6 +534,7 @@ class TrackResolver:
         self.youtube_music = None
         self.listenbrainz = None
         self.musicbrainz = None
+        self.spotapi = None
         self.deezer = None
 
     async def _ensure_clients(self):
@@ -469,11 +545,16 @@ class TrackResolver:
             self.youtube_music = YouTubeMusicMetadataProvider(self.http)
             self.listenbrainz = ListenBrainzSpotifyProvider(self.http, self.spotify)
             self.musicbrainz = MusicBrainzSpotifyProvider(self.http, self.spotify)
+            self.spotapi = SpotAPISpotifyProvider(self.spotify)
             self.deezer = DeezerISRCProvider(self.http)
 
     async def close(self):
-        if self.session is not None and not self.session.closed:
-            await self.session.close()
+        try:
+            if self.spotapi is not None:
+                await self.spotapi.close()
+        finally:
+            if self.session is not None and not self.session.closed:
+                await self.session.close()
 
     async def resolve(self, url, cache, force=False):
         await self._ensure_clients()
@@ -623,7 +704,10 @@ class TrackResolver:
         for name, provider in (
             ("listenbrainz", self.listenbrainz),
             ("musicbrainz", self.musicbrainz),
+            ("spotapi", self.spotapi),
         ):
+            if provider is None:
+                continue
             try:
                 match = await provider.get(source)
             except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
