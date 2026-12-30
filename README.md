@@ -133,17 +133,54 @@ artist. Admins can inspect or repair entries with `/musicleague identity`,
 `/musicleague forceresolve`, `/musicleague manuallinks`, and
 `/musicleague forceaccept`. Players can add a verified missing Spotify link
 with `/musicleague upgradelink spotify_url:<url>`.
+Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
+Members of that role may also run `/musicleague forceresolve`,
+`/musicleague forceprompt`, and `/musicleague triggerphase`; it grants no
+other Music League permissions. Omit `role` to clear the setting.
 
 For testing, a bot admin or server administrator can run
 `/musicleague restart confirm:True` to permanently clear this server's game
 history, including submissions, votes, themes, results, and cached track
-identities. The announcement channel, notification role, time zone, and
-duplicate policies are retained. The restart opens submissions immediately
+identities. The announcement channel, notification role, Game Master role,
+time zone, and duplicate policies are retained. The restart opens submissions immediately
 and posts the new phase without a role ping when possible. If the scheduled
 phase is voting, submissions remain open for the rest of that week unless an
 admin runs `/musicleague triggerphase voting`. Existing Discord messages are
 not deleted, but old playlist vote buttons expire. Omit confirmation to see
 the warning without clearing data.
+
+### Music League command reference
+
+Unless noted otherwise, **Admin** means a Red bot admin or a server member
+with Manage Server. **Game Master** means a member of the role configured with
+`/musicleague gamemaster`.
+
+| Command | Who can use it | Purpose |
+| --- | --- | --- |
+| `/musicleague` | Everyone | Show the current week, phase, theme status, and schedule time zone. |
+| `/musicleague preview` | Admin | Post a public gallery demonstrating the messages and controls the cog can generate. |
+| `/musicleague timezone timezone_name:<IANA zone>` | Admin | Set the time zone used for Sunday/Wednesday phase changes. |
+| `/musicleague duplicatescope scope:<round\|league>` | Admin | Choose whether duplicate detection checks only this round or all league history. |
+| `/musicleague sameworkpolicy policy:<block\|warn\|off>` | Admin | Choose how to handle live, acoustic, remix, or other same-work versions. |
+| `/musicleague identity member:<member>` | Admin | Inspect the stored resolver identity for the member's current submission. |
+| `/musicleague forceresolve member:<member>` | Admin or Game Master | Ignore the cached identity and resolve the member's current submission again. |
+| `/musicleague manuallinks member:<member> [spotify_url] [youtube_music_url]` | Admin | Set verified direct service links for a resolved submission. |
+| `/musicleague forceaccept member:<member> url:<url>` | Admin | Submit or replace a member's song while bypassing duplicate blocking. |
+| `/musicleague channel channel:<channel>` | Admin | Set the public channel for phase, results, and playlist announcements. |
+| `/musicleague notifyrole role role:<role>` | Admin | Set the role mentioned when submissions or voting open. |
+| `/musicleague notifyrole remove` | Admin | Clear the announcement notification role. |
+| `/musicleague gamemaster [role:<role>]` | Admin | Set the Game Master role; omit `role` to clear it. |
+| `/musicleague forceprompt prompt:<text>` | Admin or Game Master | Set or replace the current round's theme and refresh an active submissions announcement. |
+| `/musicleague restart confirm:<True\|False>` | Bot admin or Administrator | Clear game history and reopen submissions; settings are retained. |
+| `/musicleague triggerphase phase:<submissions\|voting>` | Admin or Game Master | Force the current round into a phase and publish its announcement. |
+| `/musicleague submit url:<url>` | Everyone during submissions | Submit a song or replace the caller's current submission. |
+| `/musicleague upgradelink spotify_url:<url>` | Current submitter | Add a verified Spotify direct link to the caller's current submission. |
+| `/musicleague playlist` | Everyone during voting | Show the public playlist privately through a slash response. Prefix use remains public. |
+| `/musicleague scoreboard` | Everyone | Show the previous completed round's scores and winners. |
+| `/musicleague prompt prompt:<text>` | Current round winner(s) | Set the prompt for the round after next; the first tied winner to choose wins the choice. |
+| `/musicleague vote song_number:<number> points:<1\|2\|3>` | Players | Privately allocate points to a non-self submission within the seven-point ballot. |
+| `/musicleague unvote song_number:<number>` | Players | Remove the caller's points from one song. |
+| `/musicleague myvotes` | Players | Privately show the caller's ballot and remaining points. |
 
 ## Cogs
 

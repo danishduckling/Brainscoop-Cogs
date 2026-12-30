@@ -36,6 +36,7 @@ def _load_cog():
     commands.hybrid_group = group
     commands.guild_only = decorator
     commands.admin_or_permissions = decorator
+    commands.check = decorator
     core = types.ModuleType("redbot.core")
     core.commands = commands
     core.Config = object
@@ -326,6 +327,42 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             ctx.guild, "2026-12-27"
         )
         self.assertIn("current week", self.cog._send_embed.await_args.args[2])
+
+    async def test_game_master_role_allows_only_privileged_operator_commands(self):
+        config = MagicMock()
+        config.game_master_role_id = AsyncMock(return_value=42)
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        ctx = MagicMock()
+        ctx.cog = self.cog
+        ctx.bot.is_owner = AsyncMock(return_value=False)
+        ctx.bot.is_admin = AsyncMock(return_value=False)
+        ctx.author.guild_permissions.manage_guild = False
+        game_master = MagicMock(id=42)
+        ctx.author.roles = [game_master]
+
+        self.assertTrue(await self.module._is_game_master_or_admin(ctx))
+        config.game_master_role_id.return_value = 99
+        self.assertFalse(await self.module._is_game_master_or_admin(ctx))
+        ctx.bot.is_admin.return_value = True
+        self.assertTrue(await self.module._is_game_master_or_admin(ctx))
+
+    async def test_admin_can_set_and_clear_game_master_role(self):
+        config = MagicMock()
+        config.game_master_role_id.set = AsyncMock()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._send_embed = AsyncMock()
+        ctx = MagicMock()
+        role = MagicMock(id=42, mention="<@&42>", is_default=lambda: False, managed=False)
+
+        await self.cog.set_game_master_role(ctx, role)
+        config.game_master_role_id.set.assert_awaited_once_with(42)
+        self.assertIn("forceresolve", self.cog._send_embed.await_args.args[2])
+
+        config.game_master_role_id.set.reset_mock()
+        await self.cog.set_game_master_role(ctx, None)
+        config.game_master_role_id.set.assert_awaited_once_with(None)
 
     async def test_refresh_submission_announcement_replaces_theme_in_place(self):
         rounds = {

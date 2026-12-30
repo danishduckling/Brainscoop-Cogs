@@ -38,6 +38,26 @@ MUSIC_LEAGUE_BANNER = os.path.join(os.path.dirname(__file__), "assets", "music-l
 MUSIC_LEAGUE_BANNER_MEDIA = "attachment://music-league-banner.png"
 
 
+async def _is_game_master_or_admin(ctx):
+    if (
+        await ctx.bot.is_owner(ctx.author)
+        or await ctx.bot.is_admin(ctx.author)
+        or ctx.author.guild_permissions.manage_guild
+    ):
+        return True
+    cog = ctx.cog
+    if cog is None or ctx.guild is None:
+        return False
+    role_id = await cog.config.guild(ctx.guild).game_master_role_id()
+    return role_id is not None and any(
+        role.id == role_id for role in ctx.author.roles
+    )
+
+
+def _game_master_or_admin():
+    return commands.check(_is_game_master_or_admin)
+
+
 def _banner_file():
     return discord.File(MUSIC_LEAGUE_BANNER, filename="music-league-banner.png")
 
@@ -661,6 +681,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         self.config.register_guild(
             announcement_channel_id=None,
             notification_role_id=None,
+            game_master_role_id=None,
             rounds={},
             submissions=[],
             timezone="UTC",
@@ -1994,7 +2015,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @commands.hybrid_group(invoke_without_command=True)
     @commands.guild_only()
     async def musicleague(self, ctx):
-        """Manage the server's Music League."""
+        """Everyone: View the current Music League week and phase."""
         week_start, phase, timezone_name = await self._get_weekly_state(ctx.guild)
         phase_description = "submissions are open"
         if phase == "voting":
@@ -2018,7 +2039,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="preview")
     @commands.admin_or_permissions(manage_guild=True)
     async def preview_messages(self, ctx):
-        """Post a gallery of Music League message examples in this channel."""
+        """Admin: Preview every Music League message in this channel."""
         week_start, current_phase, timezone_name = await self._get_weekly_state(
             ctx.guild
         )
@@ -2390,7 +2411,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command()
     @commands.admin_or_permissions(manage_guild=True)
     async def timezone(self, ctx, timezone_name: str):
-        """Set the time zone used for weekly round changes."""
+        """Admin: Set the time zone used for weekly round changes."""
         timezone_name = timezone_name.strip()
         try:
             timezone = pytz.timezone(timezone_name)
@@ -2417,7 +2438,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="duplicatescope")
     @commands.admin_or_permissions(manage_guild=True)
     async def duplicate_scope(self, ctx, scope: str):
-        """Set duplicate checks to the current round or the whole league."""
+        """Admin: Set duplicate checks to round or league scope."""
         scope = scope.strip().lower()
         if scope not in {"round", "league"}:
             await self._send_embed(
@@ -2440,7 +2461,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="sameworkpolicy")
     @commands.admin_or_permissions(manage_guild=True)
     async def same_work_policy(self, ctx, policy: str):
-        """Set handling for different versions of an already-submitted song."""
+        """Admin: Set handling for different versions of a submitted song."""
         policy = policy.strip().lower()
         if policy not in {"block", "warn", "off"}:
             await self._send_embed(
@@ -2463,7 +2484,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="identity")
     @commands.admin_or_permissions(manage_guild=True)
     async def show_identity(self, ctx, member: discord.Member):
-        """Show the resolved identity for a current-round submission."""
+        """Admin: Show a submission's resolved track identity."""
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
         rounds = await self.config.guild(ctx.guild).rounds()
         song = next(
@@ -2498,9 +2519,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="forceresolve")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def force_resolve(self, ctx, member: discord.Member):
-        """Force a fresh resolution for a current-round submission."""
+        """Admin/Game Master: Re-resolve a current-round submission."""
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
         guild_config = self.config.guild(ctx.guild)
         async with guild_config.rounds() as rounds:
@@ -2571,7 +2592,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         spotify_url: Optional[str] = None,
         youtube_music_url: Optional[str] = None,
     ):
-        """Manually set direct Spotify and/or YouTube Music links."""
+        """Admin: Manually set direct Spotify and/or YouTube Music links."""
         updates = {}
         if spotify_url:
             parsed = parse_music_link(spotify_url)
@@ -2671,7 +2692,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="forceaccept")
     @commands.admin_or_permissions(manage_guild=True)
     async def force_accept(self, ctx, member: discord.Member, url: str):
-        """Force-accept a member's submission despite a duplicate."""
+        """Admin: Accept a submission despite duplicate detection."""
         title, description, colour = await self._process_submission(
             ctx.guild, member.id, url, force=True
         )
@@ -2682,7 +2703,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="channel")
     @commands.admin_or_permissions(manage_guild=True)
     async def set_announcement_channel(self, ctx, channel: discord.TextChannel):
-        """Choose where weekly phase announcements are posted."""
+        """Admin: Choose the channel for weekly announcements."""
         guild_config = self.config.guild(ctx.guild)
         await guild_config.announcement_channel_id.set(channel.id)
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
@@ -2710,11 +2731,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.group(name="notifyrole")
     @commands.admin_or_permissions(manage_guild=True)
     async def notify_role(self, ctx):
-        """Configure the role mentioned by Music League announcements."""
+        """Admin: Configure the role mentioned by announcements."""
 
     @notify_role.command(name="role")
     async def set_notify_role(self, ctx, role: discord.Role):
-        """Set the existing Discord role used for announcements."""
+        """Admin: Set the Discord role used for announcements."""
         if role.is_default():
             await self._send_embed(
                 ctx,
@@ -2744,7 +2765,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @notify_role.command(name="remove")
     async def remove_notify_role(self, ctx):
-        """Remove the configured notification role."""
+        """Admin: Remove the configured notification role."""
         role_id = await self.config.guild(ctx.guild).notification_role_id()
         if role_id is None:
             await self._send_embed(
@@ -2764,10 +2785,56 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ephemeral=True,
         )
 
-    @musicleague.command(name="forceprompt")
+    @musicleague.command(name="gamemaster")
     @commands.admin_or_permissions(manage_guild=True)
+    async def set_game_master_role(
+        self, ctx, role: Optional[discord.Role] = None
+    ):
+        """Admin: Set or clear the role allowed to operate Music League."""
+        if role is None:
+            await self.config.guild(ctx.guild).game_master_role_id.set(None)
+            await self._send_embed(
+                ctx,
+                "🎮 Game Master role removed",
+                "Only administrators can now use the Game Master-enabled commands.",
+                colour=EMBED_SUCCESS,
+                ephemeral=True,
+            )
+            return
+        if role.is_default():
+            await self._send_embed(
+                ctx,
+                "⚠️ Role unavailable",
+                "The @everyone role cannot be used as the Game Master role.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        if role.managed:
+            await self._send_embed(
+                ctx,
+                "⚠️ Role unavailable",
+                "Managed integration roles cannot be used as the Game Master role.",
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
+        await self.config.guild(ctx.guild).game_master_role_id.set(role.id)
+        await self._send_embed(
+            ctx,
+            "🎮 Game Master role updated",
+            (
+                f"Members with {role.mention} can use `/musicleague forceresolve`, "
+                "`/musicleague forceprompt`, and `/musicleague triggerphase`."
+            ),
+            colour=EMBED_SUCCESS,
+            ephemeral=True,
+        )
+
+    @musicleague.command(name="forceprompt")
+    @_game_master_or_admin()
     async def force_prompt(self, ctx, *, prompt: str):
-        """Administratively set the prompt for the current round."""
+        """Admin/Game Master: Set the prompt for the current round."""
         prompt = prompt.strip()
         if not prompt or len(prompt) > 500:
             await self._send_embed(
@@ -2799,7 +2866,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             else True
         )
         LOGGER.info(
-            "Admin %s force-set prompt for round %s in guild %s",
+            "Music League operator %s force-set prompt for round %s in guild %s",
             ctx.author.id,
             week_start,
             ctx.guild.id,
@@ -2827,7 +2894,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="restart")
     @commands.admin_or_permissions(administrator=True)
     async def restart(self, ctx, confirm: bool = False):
-        """Clear this server's game history and reopen submissions for testing."""
+        """Admin: Clear game history and reopen submissions."""
         if not confirm:
             await self._send_embed(
                 ctx,
@@ -2871,7 +2938,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
         if scheduled_phase == "voting":
             response += (
-                " Submissions will remain open this week until an admin uses "
+                " Submissions will remain open this week until an admin or Game Master "
+                "uses "
                 "`/musicleague triggerphase voting`."
             )
         if not announced:
@@ -2888,9 +2956,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="triggerphase")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def trigger_phase(self, ctx, phase: str):
-        """Administratively trigger submissions or voting for the current round."""
+        """Admin/Game Master: Trigger submissions or voting."""
         phase = phase.strip().lower()
         if phase not in {"submissions", "voting"}:
             await self._send_embed(
@@ -2932,7 +3000,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
         LOGGER.info(
-            "Admin %s manually triggered %s for round %s in guild %s",
+            "Music League operator %s manually triggered %s for round %s in guild %s",
             ctx.author.id,
             phase,
             week_start,
@@ -3090,7 +3158,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def submit(self, ctx, url: str):
-        """Submit or replace your song during the submission phase."""
+        """Everyone: Submit or replace your song."""
         if ctx.interaction is None:
             await self._send_embed(
                 ctx,
@@ -3118,7 +3186,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command(name="upgradelink")
     async def upgrade_link(self, ctx, spotify_url: str):
-        """Add a verified Spotify track link to your submission."""
+        """Submitter: Add a verified Spotify link to your submission."""
         parsed = parse_music_link(spotify_url)
         if parsed.get("platform") not in {"spotify", "spotify_short"}:
             await self._send_embed(
@@ -3256,7 +3324,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def playlist(self, ctx):
-        """Show the current playlist during the voting phase."""
+        """Everyone: Show the current voting playlist."""
         week_start, phase, timezone_name = await self._get_weekly_state(ctx.guild)
         if phase != "voting":
             await self._send_embed(
@@ -3297,7 +3365,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def scoreboard(self, ctx):
-        """Show the scores for the previous completed round."""
+        """Everyone: Show scores for the previous completed round."""
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
         current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
         completed_week_start = (current_week - timedelta(days=7)).isoformat()
@@ -3349,7 +3417,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def prompt(self, ctx, *, prompt: str):
-        """Set the prompt for the round after next if you won the previous round."""
+        """Winner: Set the prompt for the round after next."""
         if ctx.interaction is not None:
             await ctx.defer(ephemeral=True)
         title, description, colour = await self._set_winner_prompt(
@@ -3365,7 +3433,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def vote(self, ctx, song_number: int, points: int):
-        """Allocate 1 to 3 points to a song in the current playlist."""
+        """Player: Allocate 1 to 3 points to a song."""
         if ctx.interaction is None:
             await self._send_embed(
                 ctx,
@@ -3424,7 +3492,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def unvote(self, ctx, song_number: int):
-        """Remove your points from a song in the current ballot."""
+        """Player: Remove your points from a song."""
         if ctx.interaction is None:
             await self._send_embed(
                 ctx,
@@ -3482,7 +3550,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
     @musicleague.command()
     async def myvotes(self, ctx):
-        """Privately show your current ballot and point total."""
+        """Player: Privately show your current ballot."""
         if ctx.interaction is None:
             await self._send_embed(
                 ctx,
