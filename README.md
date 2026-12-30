@@ -156,7 +156,8 @@ match confidence and includes the resolver path, parser output, per-candidate
 match scores, and a full JSON data dump without changing cache or game data.
 Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
 Members of that role may also run `/musicleague forceresolve`,
-`/musicleague forceprompt`, and `/musicleague triggerphase`; it grants no
+`/musicleague forceprompt`, `/musicleague triggerphase`, and
+`/musicleague testlink`; it grants no
 other Music League permissions. Omit `role` to clear the setting.
 
 For testing, a bot admin or server administrator can run
@@ -181,7 +182,7 @@ with Manage Server. **Game Master** means a member of the role configured with
 | --- | --- | --- |
 | `/musicleague` | Everyone | Show the current week, phase, theme status, and schedule time zone. |
 | `/musicleague preview` | Admin | Post a public gallery demonstrating the messages and controls the cog can generate. |
-| `/musicleague testlink url:<url>` | Admin | Resolve and diagnose a song link without changing cache or round data. |
+| `/musicleague testlink url:<url>` | Admin or Game Master | Resolve and diagnose a song link without changing cache or round data. |
 | `/musicleague timezone timezone_name:<IANA zone>` | Admin | Set the time zone used for Sunday/Wednesday phase changes. |
 | `/musicleague duplicatescope scope:<round\|league>` | Admin | Choose whether duplicate detection checks only this round or all league history. |
 | `/musicleague sameworkpolicy policy:<block\|warn\|off>` | Admin | Choose how to handle live, acoustic, remix, or other same-work versions. |

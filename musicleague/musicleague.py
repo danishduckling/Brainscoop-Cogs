@@ -3107,7 +3107,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
             "🎮 Game Master role updated",
             (
                 f"Members with {role.mention} can use `/musicleague forceresolve`, "
-                "`/musicleague forceprompt`, and `/musicleague triggerphase`."
+                "`/musicleague forceprompt`, `/musicleague triggerphase`, and "
+                "`/musicleague testlink`."
             ),
             colour=EMBED_SUCCESS,
             ephemeral=True,
@@ -3324,9 +3325,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="testlink")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def test_link(self, ctx, url: str):
-        """Admin: Diagnose a music link without saving it or changing resolver cache."""
+        """Admin/Game Master: Diagnose a link without saving it or changing cache."""
         if ctx.interaction is not None:
             await ctx.defer(ephemeral=True)
         parsed = parse_music_link(url.strip())
