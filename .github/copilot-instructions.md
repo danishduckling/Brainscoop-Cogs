@@ -101,8 +101,10 @@ their sources. Preserve those credits and licenses when changing them.
   `_set_winner_prompt`; the first winner's theme disables the button. The
   submissions message no longer mentions winners.
 - Resolver: YouTube→Spotify uses ListenBrainz labs `spotify-id-from-metadata`
-  (`release_name` must be sent, even empty), then MusicBrainz; candidates are
-  re-verified through the Spotify embed. Official (OMV) videos may run up to 90s
+  (`release_name` must be sent, even empty), then MusicBrainz, and optionally
+  SpotAPI search if separately installed; candidates are re-verified through
+  the Spotify embed. SpotAPI 2.1 requires Python 3.11+ and its catalogue
+  session must be closed on unload. Official (OMV) videos may run up to 90s
   longer than the matched audio release. Bump `CACHE_VERSION` when matching
   changes so cached partial results are retried.
 - Music League registers dynamic submission and voting items at cog load when
