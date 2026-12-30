@@ -615,23 +615,24 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             "resolved_via": "ytmusic+listenbrainz",
         }
         self.cog._lookup_track = AsyncMock(return_value=(identity, None))
-        self.cog._send_embed = AsyncMock()
         ctx = MagicMock()
         ctx.guild = MagicMock()
         ctx.interaction = MagicMock()
         ctx.defer = AsyncMock()
+        ctx.send = AsyncMock()
         await self.cog.test_link(ctx, "https://youtu.be/video123")
         lookup = self.cog._lookup_track.await_args
         self.assertEqual(lookup.kwargs["cache"], {})
         self.assertTrue(lookup.kwargs["force"])
-        call = self.cog._send_embed.await_args
-        self.assertIn("87.0%", call.args[2])
-        self.assertIn("Cross-platform match: **Yes**", call.args[2])
+        call = ctx.send.await_args
+        self.assertIn("87.0%", call.kwargs["embed"].description)
+        self.assertIn("Cross-platform match: **Yes**", call.kwargs["embed"].description)
         self.assertTrue(call.kwargs["ephemeral"])
         self.assertEqual(
-            call.kwargs["files"][0].filename,
+            call.kwargs["file"].filename,
             "musicleague-link-diagnostics.json",
         )
+        self.assertTrue(call.kwargs["file"].fp.closed)
 
     async def test_own_song_warning_has_one_heading_in_live_and_preview(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
