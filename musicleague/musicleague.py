@@ -42,6 +42,19 @@ def _banner_file():
     return discord.File(MUSIC_LEAGUE_BANNER, filename="music-league-banner.png")
 
 
+def _with_public_banner(ephemeral, banner_media, files):
+    if ephemeral:
+        return banner_media, files
+    banner_media = banner_media or MUSIC_LEAGUE_BANNER_MEDIA
+    output_files = list(files or [])
+    if not any(
+        getattr(file, "filename", None) == "music-league-banner.png"
+        for file in output_files
+    ):
+        output_files.insert(0, _banner_file())
+    return banner_media, output_files
+
+
 def _music_league_embed(title, description, colour=EMBED_ACCENT):
     embed = discord.Embed(title=title, description=description, colour=colour)
     embed.set_footer(text="A weekly music challenge")
@@ -116,6 +129,9 @@ async def _respond_with_music_league_embed(
     files=None,
     **kwargs,
 ):
+    banner_media, files = _with_public_banner(
+        kwargs.get("ephemeral"), banner_media, files
+    )
     layout_view = _music_league_layout_view(
         embed,
         controls=view,
@@ -160,7 +176,7 @@ def _submission_open_embed(
         else "No set theme this week—bring a track you love and surprise us!"
     )
     embed = _music_league_embed(
-        "The playlist starts with you",
+        "🎵 Submissions are open",
         (
             "## This week's theme\n"
             f"# **{theme}**\n\n"
@@ -197,9 +213,29 @@ def _submission_open_embed(
     return embed
 
 
-def _results_embed(week_start, round_data, button_available=True, theme_chosen=False):
+def _ranked_score_lines(round_data, limit=None):
     scores = get_round_scores(round_data)
-    winners = ", ".join(f"<@{user_id}>" for user_id in get_round_winners(round_data))
+    ranked = sorted(
+        round_data.get("submissions", []),
+        key=lambda song: scores[str(song["user_id"])],
+        reverse=True,
+    )
+    medals = ("🥇", "🥈", "🥉")
+    lines = []
+    for song in ranked[:limit] if limit is not None else ranked:
+        score = scores[str(song["user_id"])]
+        rank = 1 + sum(value > score for value in scores.values())
+        medal = medals[rank - 1] if rank <= len(medals) else f"`{rank:02d}`"
+        title = discord.utils.escape_mentions(
+            discord.utils.escape_markdown(str(song.get("title") or "Unknown track")[:80])
+        )
+        lines.append(f"{medal} **{title}** — {score} point{'s' if score != 1 else ''}")
+    return lines, len(ranked)
+
+
+def _results_embed(week_start, round_data, button_available=True, theme_chosen=False):
+    winner_ids = get_round_winners(round_data)
+    winners = ", ".join(f"<@{user_id}>" for user_id in winner_ids)
     target_week_start = get_prompt_target_week(get_prompt_target_week(week_start))
     if theme_chosen:
         prize = f"The theme for the week of **{target_week_start}** is locked in."
@@ -210,36 +246,26 @@ def _results_embed(week_start, round_data, button_available=True, theme_chosen=F
             else "Use `/musicleague prompt`"
         )
         prize = (
-            f"**Your prize: you pick the theme** for the week of **{target_week_start}**.\n"
-            f"{how}. Only a winner can do this, and in a tie the first pick counts."
+            f"**{winners or 'The winner'} picks the theme** for the week of "
+            f"**{target_week_start}**.\n{how}. Only the winner(s) can do this; "
+            "when there is a tie, the first winner to choose sets the theme."
         )
-    ranked = sorted(
-        round_data.get("submissions", []),
-        key=lambda song: scores[str(song["user_id"])],
-        reverse=True,
+    lines, ranked_count = _ranked_score_lines(round_data, limit=3)
+    if ranked_count > 3:
+        lines.append(f"…and {ranked_count - 3} more in `/musicleague scoreboard`.")
+    winner_notice = (
+        (
+            f"## THE RESULTS ARE IN\n"
+            f"**Week of {week_start}** · Congratulations, {winners}!"
+        )
+        if winner_ids
+        else f"## THE RESULTS ARE IN\n**Week of {week_start}**"
     )
-    medals = ("🥇", "🥈", "🥉")
-    lines = []
-    for rank, song in enumerate(ranked[:3], start=1):
-        score = scores[str(song["user_id"])]
-        # Competition ranking, so tied songs share a medal.
-        rank = 1 + sum(value > score for value in scores.values())
-        medal = medals[rank - 1] if rank <= len(medals) else f"`{rank:02d}`"
-        title = discord.utils.escape_mentions(
-            discord.utils.escape_markdown(str(song.get("title") or "Unknown track")[:80])
-        )
-        lines.append(
-            f"{medal} **{title}** · <@{song['user_id']}> · "
-            f"{score} point{'s' if score != 1 else ''}"
-        )
-    if len(ranked) > 3:
-        lines.append(f"…and {len(ranked) - 3} more in `/musicleague scoreboard`.")
     embed = _music_league_embed(
-        f"🏆 Results for the week of {week_start}",
-        f"## 👑 {winners} won!\n{prize}",
+        f"🏆 Music League results · {week_start}",
+        f"{winner_notice}\n\n{prize}\n\n### Top 3\n" + "\n".join(lines),
         EMBED_SUCCESS,
     )
-    embed.add_field(name="Top 3", value="\n".join(lines)[:1024], inline=False)
     return embed
 
 
@@ -673,6 +699,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         files=None,
         **kwargs,
     ):
+        banner_media, files = _with_public_banner(
+            kwargs.get("ephemeral"), banner_media, files
+        )
         layout_view = _music_league_layout_view(
             embed,
             controls=view,
@@ -790,15 +819,26 @@ class MusicLeague(commands.Cog, name="musicleague"):
             return
         embed = _results_embed(week_start, round_data, theme_chosen=True)
         controls = self._results_view(week_start, True)
-        layout_view = _music_league_layout_view(embed, controls=controls)
+        layout_view = _music_league_layout_view(
+            embed,
+            controls=controls,
+            banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+        )
         try:
             message = await channel.fetch_message(message_id)
             if layout_view is not None:
                 await message.edit(
-                    view=layout_view, allowed_mentions=discord.AllowedMentions.none()
+                    view=layout_view,
+                    attachments=[_banner_file()],
+                    allowed_mentions=discord.AllowedMentions.none(),
                 )
             else:
-                await message.edit(embed=embed, view=controls)
+                embed.set_image(url=MUSIC_LEAGUE_BANNER_MEDIA)
+                await message.edit(
+                    embed=embed,
+                    view=controls,
+                    attachments=[_banner_file()],
+                )
         except discord.HTTPException:
             LOGGER.warning(
                 "Could not update results message for round %s in guild %s",
@@ -1223,7 +1263,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         for page_index, page_submissions in enumerate(pages):
             view = discord.ui.LayoutView(timeout=None)
             playlist_container = discord.ui.Container(accent_colour=accent)
-            if banner_media and page_index == 0:
+            if banner_media:
                 playlist_container.add_item(
                     discord.ui.MediaGallery().add_item(
                         media=banner_media,
@@ -1341,6 +1381,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
         deadline = self._get_voting_deadline(week_start, timezone_name)
+        ephemeral = ctx.interaction is not None
         try:
             views = self._playlist_layout_views(
                 week_start,
@@ -1348,7 +1389,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 prompt,
                 deadline,
                 guild=ctx.guild,
-                banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                banner_media=None if ephemeral else MUSIC_LEAGUE_BANNER_MEDIA,
                 generation=generation,
             )
         except RuntimeError:
@@ -1364,13 +1405,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ephemeral=True,
             )
             return
-        for index, view in enumerate(views):
+        for view in views:
             send_kwargs = {
                 "view": view,
-                "ephemeral": True,
+                "ephemeral": ephemeral,
                 "allowed_mentions": discord.AllowedMentions.none(),
             }
-            if index == 0:
+            if not ephemeral:
                 send_kwargs["file"] = _banner_file()
             await ctx.send(**send_kwargs)
 
@@ -1614,7 +1655,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                         await message.edit(
                             content=None,
                             embeds=[],
-                            attachments=[_banner_file()] if index == 0 else [],
+                            attachments=[_banner_file()],
                             view=view,
                             allowed_mentions=discord.AllowedMentions.none(),
                         )
@@ -1633,7 +1674,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             try:
                 message = await channel.send(
                     view=view,
-                    files=[_banner_file()] if index == 0 else [],
+                    files=[_banner_file()],
                     allowed_mentions=(
                         allowed_mentions
                         if index == 0
@@ -1949,28 +1990,57 @@ class MusicLeague(commands.Cog, name="musicleague"):
             self._submission_button_view(preview=True),
             banner=True,
         )
-        await post(
-            _preview_embed(
-                "✅ Song added",
-                "### You're in!\n\nYour song is on this week's lineup. We can't "
-                "wait to hear what everyone brings.",
-                when=(
-                    "After your song is submitted successfully with `/submit` "
-                    "or the submit button."
+        confirmation_song = {
+            "user_id": 990001,
+            "title": "Never Gonna Give You Up",
+            "artist": "Rick Astley",
+            "album": "Whenever You Need Somebody",
+            "spotify_url": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+            "youtube_music_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "spotify_link_kind": "direct",
+            "ytm_link_kind": "direct",
+        }
+
+        def submission_confirmation(title, description, when):
+            embed = _preview_embed(
+                title,
+                (
+                    f"{description}\n\n### Here's your playlist entry\n"
+                    + self._submission_component_text(1, confirmation_song, ctx.guild)
                 ),
+                when=when,
                 visibility="Ephemeral to the submitting user.",
                 colour=EMBED_SUCCESS,
             )
+            view = discord.ui.View(timeout=None)
+            view.add_item(
+                discord.ui.Button(
+                    label="Change submission",
+                    emoji="✏️",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=True,
+                )
+            )
+            return embed, view
+
+        added_embed, added_view = submission_confirmation(
+            "✅ Song added",
+            "### You're in!\n\nYour song is on this week's lineup. We can't "
+            "wait to hear what everyone brings.",
+            "After a song is submitted successfully with `/submit` or the submit button.",
         )
         await post(
-            _preview_embed(
-                "🔄 Submission updated",
-                "### New pick, new vibes!\n\n"
-                "Your previous song has been replaced.",
-                when="After you replace your existing song with a successful submission.",
-                visibility="Ephemeral to the submitting user.",
-                colour=EMBED_SUCCESS,
-            )
+            added_embed,
+            added_view,
+        )
+        updated_embed, updated_view = submission_confirmation(
+            "🔄 Submission updated",
+            "### New pick, new vibes!\n\nYour previous song has been replaced.",
+            "After an existing song is replaced successfully.",
+        )
+        await post(
+            updated_embed,
+            updated_view,
         )
         await post(
             _preview_embed(
@@ -2044,11 +2114,11 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 guild=ctx.guild,
                 banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
             )
-            for index, view in enumerate(playlist_views):
+            for view in playlist_views:
                 await ctx.send(
                     view=view,
                     allowed_mentions=allowed_mentions,
-                    files=[_banner_file()] if index == 0 else [],
+                    files=[_banner_file()],
                 )
         else:
             playlist_embed = _preview_embed(
@@ -3114,21 +3184,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
 
-        scores = get_round_scores(completed_round)
-        ranked_songs = sorted(
-            completed_round["submissions"],
-            key=lambda song: scores[str(song["user_id"])],
-            reverse=True,
-        )
-        entries = []
-        medals = ("🥇", "🥈", "🥉")
-        for rank, song in enumerate(ranked_songs, start=1):
-            medal = medals[rank - 1] if rank <= len(medals) else f"`{rank:02d}`"
-            score = scores[str(song["user_id"])]
-            entries.append(
-                f"{medal} **{discord.utils.escape_markdown(song['title'])}** "
-                f"— {score} point{'s' if score != 1 else ''}"
-            )
+        entries, _ = _ranked_score_lines(completed_round)
         winners = get_round_winners(completed_round)
         if winners:
             winner_list = ", ".join(f"<@{winner_id}>" for winner_id in winners)

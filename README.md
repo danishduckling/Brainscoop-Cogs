@@ -91,9 +91,8 @@ may bundle a different discord.py version; Music League logs an explicit error
 and does not fall back to a non-interactive embed playlist if the required
 component API is unavailable. Announcements and command responses use gold-accented
 Components V2 layouts when supported, with standard embeds as a compatibility
-fallback. The supplied Music League banner appears on submission announcements
-and the first playlist page; other content uses native Discord text and controls
-rather than generated graphics. The submissions
+fallback. Every public Music League message includes the supplied banner;
+ephemeral command responses and private prompts omit it. The submissions
 announcement gives the weekly theme a prominent
 headline, breaks the instructions into short sections, and shows a live
 submission deadline. The submission button privately tells players who have
@@ -102,7 +101,9 @@ song. Playlist entries retain their artwork thumbnails where
 available. Longer player-facing messages use clear section headings to make the
 next step easy to spot. Playlist service links use the server's custom
 `Spotify` and `Youtube` emoji when available; the link labels remain readable
-without them. `/musicleague preview` includes sample direct links.
+without them. `/musicleague preview` includes branded samples for public
+messages and private submission confirmations, including the playlist-style
+entry and disabled change button.
 
 Music League graphics by `@ThatMadisyn` on Discord.
 

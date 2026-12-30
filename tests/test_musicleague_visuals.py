@@ -82,13 +82,16 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 {"user_id": 3, "title": "Third"},
                 {"user_id": 4, "title": "Fourth"},
             ],
-            "votes": {"99": {"1": 4, "2": 3, "3": 2, "4": 1}},
+            "votes": {"99": {"1": 4, "2": 4, "3": 2, "4": 1}},
         }
 
         embed = self.module._results_embed("2026-12-20", round_data)
-        ranking = embed.fields[0].value
+        ranking = embed.description
 
-        self.assertEqual(embed.fields[0].name, "Top 3")
+        self.assertIn("THE RESULTS ARE IN", ranking)
+        self.assertIn("### Top 3", ranking)
+        self.assertIn("Congratulations, <@1>, <@2>!", ranking)
+        self.assertIn("first winner to choose sets the theme", ranking)
         self.assertIn("First", ranking)
         self.assertIn("Second", ranking)
         self.assertIn("Third", ranking)
@@ -124,31 +127,46 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         interaction.response.send_modal.assert_not_awaited()
         self.assertIn("closed", self.cog._respond_with_embed.await_args.args[1].title)
 
-    async def test_playlist_attaches_banner_only_to_first_page(self):
+    async def test_public_playlist_attaches_banner_to_every_page(self):
         ctx = MagicMock()
+        ctx.interaction = None
         ctx.send = AsyncMock()
         await self.cog._send_playlist(ctx, "2026-12-20", self.songs)
         calls = ctx.send.await_args_list
         self.assertEqual(len(calls), 3)
-        for index, call in enumerate(calls):
+        for call in calls:
             kwargs = call.kwargs
             galleries = [
                 item for item in kwargs["view"].walk_children()
                 if isinstance(item, discord.ui.MediaGallery)
             ]
-            self.assertEqual(len(galleries), int(index == 0))
-            if index == 0:
-                self.assertEqual(galleries[0].items[0].media.url, self.module.MUSIC_LEAGUE_BANNER_MEDIA)
-                self.assertEqual(kwargs["file"].filename, "music-league-banner.png")
-                kwargs["file"].close()
-            else:
-                self.assertNotIn("file", kwargs)
+            self.assertEqual(len(galleries), 1)
+            self.assertEqual(
+                galleries[0].items[0].media.url,
+                self.module.MUSIC_LEAGUE_BANNER_MEDIA,
+            )
+            self.assertEqual(kwargs["file"].filename, "music-league-banner.png")
+            kwargs["file"].close()
             self.assertEqual(kwargs["view"].children[0].accent_colour, self.module.EMBED_ACCENT)
         thumbnails = [
             item for item in calls[0].kwargs["view"].walk_children()
             if isinstance(item, discord.ui.Thumbnail)
         ]
         self.assertEqual(len(thumbnails), 1)
+
+        private_ctx = MagicMock()
+        private_ctx.interaction = MagicMock()
+        private_ctx.send = AsyncMock()
+        await self.cog._send_playlist(private_ctx, "2026-12-20", self.songs)
+        for call in private_ctx.send.await_args_list:
+            self.assertTrue(call.kwargs["ephemeral"])
+            self.assertNotIn("file", call.kwargs)
+            self.assertFalse(
+                any(
+                    isinstance(item, discord.ui.MediaGallery)
+                    for item in call.kwargs["view"].walk_children()
+                )
+            )
 
     async def test_scoreboard_keeps_all_results_as_native_text(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-27", "submissions", "UTC"))
@@ -179,22 +197,20 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         channel.send = AsyncMock(side_effect=[MagicMock(id=1), MagicMock(id=2), MagicMock(id=3)])
         round_data = {"submissions": self.songs}
         self.assertTrue(await self.cog._publish_playlist(guild, channel, "2026-12-20", round_data))
-        for index, call in enumerate(channel.send.await_args_list):
+        for call in channel.send.await_args_list:
             files = call.kwargs["files"]
-            self.assertEqual(len(files), int(index == 0))
-            if files:
-                self.assertEqual(files[0].filename, "music-league-banner.png")
-                files[0].close()
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0].filename, "music-league-banner.png")
+            files[0].close()
 
         messages = [MagicMock(edit=AsyncMock()) for _ in range(3)]
         channel.fetch_message = AsyncMock(side_effect=messages)
         self.assertTrue(await self.cog._publish_playlist(guild, channel, "2026-12-20", round_data))
-        for index, message in enumerate(messages):
+        for message in messages:
             attachments = message.edit.await_args.kwargs["attachments"]
-            self.assertEqual(len(attachments), int(index == 0))
-            if attachments:
-                self.assertEqual(attachments[0].filename, "music-league-banner.png")
-                attachments[0].close()
+            self.assertEqual(len(attachments), 1)
+            self.assertEqual(attachments[0].filename, "music-league-banner.png")
+            attachments[0].close()
 
     async def test_empty_round_posts_notice_instead_of_playlist(self):
         guild = MagicMock()
@@ -263,6 +279,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIn("mlprompt:2026-12-20", button_ids)
         self.assertEqual(previous["results_message_id"], 99)
+        results.kwargs["files"][0].close()
         opening.kwargs["files"][0].close()
 
         self.cog._get_weekly_state.return_value = ("2026-12-27", "voting", "UTC")
@@ -305,22 +322,26 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.preview_messages(ctx)
         banner_count = 0
         texts = []
+        button_labels = []
         for call in ctx.send.await_args_list:
             kwargs = call.kwargs
             view = kwargs["view"]
             for item in view.walk_children():
                 if isinstance(item, discord.ui.Button):
                     self.assertTrue(item.disabled)
+                    button_labels.append(item.label)
                 if isinstance(item, discord.ui.TextDisplay):
                     texts.append(item.content)
             for file in kwargs.get("files", []):
                 self.assertEqual(file.filename, "music-league-banner.png")
                 banner_count += 1
                 file.close()
-        self.assertEqual(banner_count, 3)
+        self.assertEqual(banner_count, len(ctx.send.await_args_list))
         playlist = "\n".join(texts)
         self.assertIn("<:Spotify:123> [Listen on Spotify]", playlist)
         self.assertIn("<:Youtube:456> [Listen on YouTube Music]", playlist)
+        self.assertIn("Here's your playlist entry", playlist)
+        self.assertIn("Change submission", button_labels)
         self.assertNotIn("Search on ", playlist)
 
     def test_service_links_remain_readable_without_custom_emoji(self):
@@ -453,13 +474,28 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("### Here's your playlist entry", embed.description)
         self.assertIn("[Listen on Spotify]", embed.description)
         self.assertIn("[Listen on YouTube Music]", embed.description)
-        self.assertEqual(view.children[0].label, "Change submission")
+        change_button = view.children[0]
+        self.assertEqual(change_button.label, "Change submission")
+        destination = MagicMock(send=AsyncMock())
+        await self.cog._send_embed_object(
+            destination,
+            embed,
+            view=view,
+            ephemeral=True,
+        )
+        self.assertNotIn("files", destination.send.await_args.kwargs)
+        self.assertFalse(
+            any(
+                isinstance(item, discord.ui.MediaGallery)
+                for item in destination.send.await_args.kwargs["view"].walk_children()
+            )
+        )
 
         interaction = MagicMock()
         interaction.guild = guild
         interaction.user.id = 7
         interaction.response.send_modal = AsyncMock()
-        await view.children[0].callback(interaction)
+        await change_button.callback(interaction)
         modal = interaction.response.send_modal.await_args.args[0]
         self.assertIsInstance(modal, self.module.SubmitSongModal)
         self.assertEqual(modal.url_input.default, song["url"])
