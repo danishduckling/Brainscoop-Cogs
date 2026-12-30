@@ -273,7 +273,8 @@ does not pause or cancel any ban deadline already announced by a warning.
 - Includes the Music League banner in submission announcements and on the
   first playlist page.
 - Sends successful submitters a private preview of their playlist entry, with
-  available service links and a prefilled **Change submission** button.
+  artwork, available service links, and a prefilled **Change submission**
+  button.
 - Lets admins preview public and private message designs with
   `/musicleague preview`.
 - Announces the previous round's results before the next round opens. Only

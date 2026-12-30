@@ -589,6 +589,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             "youtube_music_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
             "spotify_link_kind": "direct",
             "ytm_link_kind": "direct",
+            "artwork_url": "https://example.com/album.png",
         }
         self.cog._get_weekly_state = AsyncMock(
             return_value=("2026-12-20", "submissions", "UTC")
@@ -606,6 +607,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("### Here's your playlist entry", embed.description)
         self.assertIn("[Listen on Spotify]", embed.description)
         self.assertIn("[Listen on YouTube Music]", embed.description)
+        self.assertEqual(embed.thumbnail.url, song["artwork_url"])
         change_button = view.children[0]
         self.assertEqual(change_button.label, "Change submission")
         destination = MagicMock(send=AsyncMock())
@@ -622,6 +624,13 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 for item in destination.send.await_args.kwargs["view"].walk_children()
             )
         )
+        thumbnails = [
+            item
+            for item in destination.send.await_args.kwargs["view"].walk_children()
+            if isinstance(item, discord.ui.Thumbnail)
+        ]
+        self.assertEqual(len(thumbnails), 1)
+        self.assertEqual(thumbnails[0].media.url, song["artwork_url"])
 
         interaction = MagicMock()
         interaction.guild = guild

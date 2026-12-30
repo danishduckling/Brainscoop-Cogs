@@ -113,7 +113,24 @@ def _music_league_layout_view(
     if embed.title:
         container.add_item(discord.ui.TextDisplay(f"## {embed.title}"))
     if embed.description:
-        container.add_item(discord.ui.TextDisplay(embed.description))
+        description = discord.ui.TextDisplay(embed.description)
+        thumbnail_url = getattr(embed.thumbnail, "url", None)
+        if (
+            thumbnail_url
+            and hasattr(discord.ui, "Section")
+            and hasattr(discord.ui, "Thumbnail")
+        ):
+            container.add_item(
+                discord.ui.Section(
+                    description,
+                    accessory=discord.ui.Thumbnail(
+                        media=thumbnail_url,
+                        description="Track artwork",
+                    ),
+                )
+            )
+        else:
+            container.add_item(description)
 
     fields = embed.fields
     if fields and (embed.title or embed.description or leading_text):
@@ -1078,6 +1095,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "\n\n### Here's your playlist entry\n"
                 + self._submission_component_text(number, song, guild)
             )
+            artwork = song.get("artwork_url")
+            if self._is_https_url(artwork):
+                embed.set_thumbnail(url=artwork)
             view = discord.ui.View(timeout=600)
             view.add_item(ChangeSubmissionButton(self, guild.id, user_id))
             return embed, view
@@ -2141,6 +2161,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             "youtube_music_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
             "spotify_link_kind": "direct",
             "ytm_link_kind": "direct",
+            "artwork_url": "https://example.com/music-league-album.png",
         }
 
         def submission_confirmation(title, description, when):
@@ -2154,6 +2175,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 visibility="Ephemeral to the submitting user.",
                 colour=EMBED_SUCCESS,
             )
+            embed.set_thumbnail(url=confirmation_song["artwork_url"])
             view = discord.ui.View(timeout=None)
             view.add_item(
                 discord.ui.Button(
