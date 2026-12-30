@@ -151,9 +151,9 @@ artist. Admins can inspect or repair entries with `/musicleague identity`,
 `/musicleague forceaccept`. Players can add a verified missing Spotify link
 with `/musicleague upgradelink spotify_url:<url>`.
 Admins can run `/musicleague testlink url:<url>` to diagnose an arbitrary link.
-The private result includes the parser output, match confidence, resolver path,
-cross-platform outcome, and a full JSON data dump without changing cache or game
-data.
+The private result separates source-metadata confidence from cross-platform
+match confidence and includes the resolver path, parser output, per-candidate
+match scores, and a full JSON data dump without changing cache or game data.
 Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
 Members of that role may also run `/musicleague forceresolve`,
 `/musicleague forceprompt`, and `/musicleague triggerphase`; it grants no

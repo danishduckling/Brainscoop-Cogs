@@ -1281,12 +1281,17 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ChooseThemeButton,
             )
 
-    async def _lookup_track(self, guild, url, identity=None, force=False, cache=None):
+    async def _lookup_track(
+        self, guild, url, identity=None, force=False, cache=None, diagnostics=None
+    ):
         guild_config = self.config.guild(guild)
         persist_cache = cache is None
         if cache is None:
             cache = dict(await guild_config.track_identity_cache())
-        resolved, error = await self.track_resolver.resolve(url, cache, force=force)
+        resolve_kwargs = {"force": force}
+        if diagnostics is not None:
+            resolve_kwargs["diagnostics"] = diagnostics
+        resolved, error = await self.track_resolver.resolve(url, cache, **resolve_kwargs)
         if persist_cache:
             await guild_config.track_identity_cache.set(cache)
         return resolved, error
@@ -3325,23 +3330,29 @@ class MusicLeague(commands.Cog, name="musicleague"):
         if ctx.interaction is not None:
             await ctx.defer(ephemeral=True)
         parsed = parse_music_link(url.strip())
+        diagnostics = {}
         resolved, resolution_error = await self._lookup_track(
             ctx.guild,
             url,
             cache={},
             force=True,
+            diagnostics=diagnostics,
         )
         identity = dict(resolved) if resolved else None
         spotify_url = identity.get("spotify_url") if identity else None
         youtube_url = identity.get("ytm_url") if identity else None
         cross_platform = bool(spotify_url and youtube_url)
-        confidence = identity.get("confidence") if identity else None
+        source_confidence = identity.get("source_confidence") if identity else None
+        cross_platform_confidence = (
+            identity.get("cross_platform_confidence") if identity else None
+        )
         dump = {
             "input": url,
             "parsed": parsed,
             "resolution_error": resolution_error,
             "cross_platform_match": cross_platform,
             "identity": identity,
+            "resolver_diagnostics": diagnostics,
         }
         if resolution_error:
             title = "⚠️ Link could not be resolved"
@@ -3352,10 +3363,15 @@ class MusicLeague(commands.Cog, name="musicleague"):
         else:
             title = "🔎 Resolved on one platform"
             colour = EMBED_WARNING
-        confidence_text = (
-            f"{float(confidence):.1%}"
-            if isinstance(confidence, (int, float))
+        source_confidence_text = (
+            f"{float(source_confidence):.1%}"
+            if isinstance(source_confidence, (int, float))
             else "Unavailable"
+        )
+        match_confidence_text = (
+            f"{float(cross_platform_confidence):.1%}"
+            if isinstance(cross_platform_confidence, (int, float))
+            else "No match"
         )
         resolved_via = identity.get("resolved_via", "Unknown") if identity else "None"
         error_text = (
@@ -3363,18 +3379,74 @@ class MusicLeague(commands.Cog, name="musicleague"):
             if resolution_error
             else ""
         )
+        candidate_rows = []
+        youtube_scores = diagnostics.get("youtube_music_match_scores") or []
+        spotify_lookup = diagnostics.get("spotify_lookup") or {}
+        provider_scores = spotify_lookup.get("candidates") or []
+        for item in youtube_scores:
+            candidate_rows.append(
+                {
+                    "provider": "YouTube Music",
+                    "candidate": item.get("candidate") or {},
+                    "score": item.get("score"),
+                    "selected": item.get("selected"),
+                }
+            )
+        candidate_rows.extend(provider_scores)
+        candidate_text = ""
+        if candidate_rows:
+            rendered = []
+            for item in candidate_rows[:8]:
+                candidate = item.get("candidate") or {}
+                title = discord.utils.escape_markdown(
+                    str(candidate.get("title") or "Unavailable")[:80]
+                )
+                score = item.get("score")
+                score_text = (
+                    f"{float(score):.1%}" if isinstance(score, (int, float)) else "not scored"
+                )
+                decision = (
+                    "selected"
+                    if item.get("selected")
+                    else item.get("rejection") or "rejected"
+                )
+                rendered.append(
+                    f"• **{title}** — `{item.get('provider', 'unknown')}` — "
+                    f"{score_text}, {decision}"
+                )
+            if len(candidate_rows) > len(rendered):
+                rendered.append(
+                    f"• …and {len(candidate_rows) - len(rendered)} more in the JSON dump"
+                )
+            candidate_text = "\n\n### Candidates checked\n" + "\n".join(rendered)
+        elif spotify_lookup:
+            attempted = [
+                item.get("provider")
+                for item in spotify_lookup.get("providers") or []
+            ]
+            candidate_text = (
+                "\n\n### Candidates checked\n"
+                + (
+                    "No Spotify candidates were returned by "
+                    + ", ".join(str(item) for item in attempted)
+                    + "."
+                    if attempted
+                    else "No cross-platform providers returned candidates."
+                )
+            )
         result = (
             "### Parse result\n"
             f"Platform: `{parsed.get('platform') or 'unknown'}`\n"
             f"Source ID: `{parsed.get('source_id') or 'none'}`\n\n"
             "### Match result\n"
             f"Cross-platform match: **{'Yes' if cross_platform else 'No'}**\n"
-            f"Identity confidence: **{confidence_text}**\n"
+            f"Source confidence: **{source_confidence_text}**\n"
             "Cross-platform match confidence: "
-            f"**{confidence_text if cross_platform else 'No match'}**\n"
+            f"**{match_confidence_text}**\n"
             f"Resolver path: `{resolved_via}`\n"
             f"Spotify: {spotify_url or 'Not found'}\n"
             f"YouTube Music: {youtube_url or 'Not found'}"
+            + candidate_text
             + error_text
         )
         payload = BytesIO(

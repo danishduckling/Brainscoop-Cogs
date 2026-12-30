@@ -357,6 +357,23 @@ class TrackResolverLogicTests(unittest.TestCase):
             0.85,
         )
 
+    def test_hyphenated_and_parenthesized_title_qualifiers_match(self):
+        source = {
+            "title": 'I2I - From "A Whole New Sound"',
+            "artists": ["Magnolia Park", "Disney"],
+            "duration_s": 181,
+        }
+        candidate = {
+            "title": 'I2I (From "A Whole New Sound")',
+            "artists": ["Magnolia Park", "Disney"],
+            "duration_s": 181,
+        }
+        self.assertEqual(score_track_match(source, candidate), 1.0)
+        self.assertEqual(
+            select_best_track_match(source, [candidate]),
+            (candidate, 1.0),
+        )
+
     def test_match_requires_threshold_and_runner_up_margin(self):
         source = {
             "title": "Midnight Song",
