@@ -17,6 +17,24 @@
 - Keep Copilot-specific guidance here and user-facing installation and command
   information in `README.md`. Prefer updating an existing file to adding one.
 
+## Branching and delivery
+
+- Never develop, commit, or push changes directly to `main`. Before the first
+  edit in any development task, check `git status --short` and the current
+  branch. If the work is on `main`, create a focused branch with
+  `git switch -c <type>/<short-kebab-description>`.
+- Use `feature/` for new behavior, `fix/` for defects, `docs/` for
+  documentation-only changes, `update/` for upstream/fork updates, and `chore/`
+  for maintenance. If a suitable non-`main` task branch already exists, use it
+  instead of creating another branch.
+- Keep one coherent request per branch. Preserve pre-existing work and never
+  reset, rebase, pull, merge, or switch away from dirty work unless the user
+  explicitly requests it. If unrelated changes are present, branch without
+  altering them and limit edits to the task.
+- Do not commit or push merely because validation passes; do so only when the
+  user asks. Push the feature branch, not `main`, and use a pull request for
+  integration into `main`.
+
 ## What this repository contains
 
 This repository contains independent Red Discord bot cogs for The Brain Scoop
