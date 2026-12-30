@@ -43,7 +43,9 @@ A request to check for updates alone does not authorize applying them.
 
 ## Procedure
 
-1. Check `git status --short` and preserve existing work. In a separate
+1. Follow the repository branching rule in `.github/copilot-instructions.md`:
+   if on `main`, create an `update/guildstats-...` branch before editing. Check
+   `git status --short` and preserve existing work. In a separate
    temporary upstream checkout, resolve the requested target to an immutable
    commit. Compare the recorded baseline with the target and with the current
    local package, including files added or removed and newer local changes.

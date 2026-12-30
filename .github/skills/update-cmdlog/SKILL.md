@@ -36,7 +36,9 @@ request to check for updates alone does not authorize applying them.
 
 ## Procedure
 
-1. Check `git status --short` and preserve existing work. In a separate
+1. Follow the repository branching rule in `.github/copilot-instructions.md`:
+   if on `main`, create an `update/cmdlog-...` branch before editing. Check
+   `git status --short` and preserve existing work. In a separate
    temporary upstream checkout, resolve the requested target to an immutable
    commit. Compare old upstream to target and old upstream to the local
    package, including added or removed files, bundled utilities, and any newer
