@@ -3377,22 +3377,28 @@ class MusicLeague(commands.Cog, name="musicleague"):
             f"YouTube Music: {youtube_url or 'Not found'}"
             + error_text
         )
+        payload = BytesIO(
+            json.dumps(dump, indent=2, sort_keys=True, default=str).encode("utf-8")
+        )
+        close_payload = payload.close
         attachment = discord.File(
-            BytesIO(json.dumps(dump, indent=2, sort_keys=True, default=str).encode("utf-8")),
+            payload,
             filename="musicleague-link-diagnostics.json",
         )
         try:
-            await self._send_embed(
-                ctx,
-                title,
-                result + "\n\nNothing was saved. The JSON attachment contains the full data dump.",
-                colour=colour,
-                files=[attachment],
+            await ctx.send(
+                embed=_music_league_embed(
+                    title,
+                    result
+                    + "\n\nNothing was saved. The JSON attachment contains the full data dump.",
+                    colour,
+                ),
+                file=attachment,
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         finally:
-            attachment.close()
+            close_payload()
 
     async def _process_submission(self, guild, user_id, url, force=False):
         url = url.strip()
