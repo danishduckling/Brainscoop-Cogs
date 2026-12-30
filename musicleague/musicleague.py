@@ -847,6 +847,124 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 exc_info=True,
             )
 
+    async def _find_submission_announcement(self, guild, channel, week_start):
+        rounds = await self.config.guild(guild).rounds()
+        round_data = rounds.get(week_start, {})
+        message_id = round_data.get("submission_announcement_message_id")
+        if message_id is not None:
+            try:
+                return await channel.fetch_message(message_id)
+            except discord.NotFound:
+                pass
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.warning(
+                    "Could not fetch submission announcement for round %s in guild %s",
+                    week_start,
+                    guild.id,
+                    exc_info=True,
+                )
+                return None
+
+        bot_user_id = getattr(getattr(guild, "me", None), "id", None)
+        async for candidate in channel.history(limit=50):
+            if bot_user_id is not None and candidate.author.id != bot_user_id:
+                continue
+            fragments = [str(candidate.content or "")]
+            fragments.extend(
+                " ".join(
+                    str(part or "")
+                    for part in (
+                        embed.title,
+                        embed.description,
+                        embed.footer.text if embed.footer else None,
+                    )
+                )
+                for embed in candidate.embeds
+            )
+            for component in candidate.components:
+                try:
+                    fragments.append(json.dumps(component.to_dict()))
+                except (AttributeError, TypeError, ValueError):
+                    fragments.append(str(component))
+            text = "\n".join(fragments)
+            if week_start in text and (
+                "Submissions are open" in text
+                or "The playlist starts with you" in text
+            ):
+                return candidate
+        return None
+
+    async def _refresh_submission_announcement(self, guild, week_start):
+        guild_config = self.config.guild(guild)
+        rounds = await guild_config.rounds()
+        round_data = rounds.get(week_start, {})
+        channel_id = round_data.get("submission_announcement_channel_id")
+        if channel_id is None:
+            channel_id = await guild_config.announcement_channel_id()
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        try:
+            message = await self._find_submission_announcement(
+                guild, channel, week_start
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            LOGGER.warning(
+                "Could not locate submission announcement for round %s in guild %s",
+                week_start,
+                guild.id,
+                exc_info=True,
+            )
+            return False
+        if message is None:
+            return False
+
+        role_id = await guild_config.notification_role_id()
+        role = guild.get_role(role_id) if role_id is not None else None
+        role_mention = role.mention if role is not None else None
+        embed = _submission_open_embed(
+            week_start,
+            await guild_config.timezone(),
+            round_data.get("prompt"),
+            self._dynamic_items_registered,
+        )
+        controls = self._submission_button_view()
+        layout_view = _music_league_layout_view(
+            embed,
+            controls=controls,
+            leading_text=role_mention,
+            banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+        )
+        try:
+            if layout_view is not None:
+                await message.edit(
+                    content=None,
+                    view=layout_view,
+                    attachments=[_banner_file()],
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                embed.set_image(url=MUSIC_LEAGUE_BANNER_MEDIA)
+                await message.edit(
+                    content=role_mention,
+                    embed=embed,
+                    view=controls,
+                    attachments=[_banner_file()],
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except (discord.Forbidden, discord.HTTPException):
+            LOGGER.warning(
+                "Could not refresh submission announcement for round %s in guild %s",
+                week_start,
+                guild.id,
+                exc_info=True,
+            )
+            return False
+        async with guild_config.rounds() as mutable_rounds:
+            mutable_rounds[week_start]["submission_announcement_message_id"] = message.id
+            mutable_rounds[week_start]["submission_announcement_channel_id"] = channel.id
+        return True
+
     async def _theme_choice_error(self, guild, user_id, results_week_start=None):
         week_start, _, _ = await self._get_weekly_state(guild)
         current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
@@ -1828,7 +1946,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 self._dynamic_items_registered,
             )
             try:
-                await self._send_embed_object(
+                message = await self._send_embed_object(
                     channel,
                     announcement_embed,
                     content=role.mention if role is not None else None,
@@ -1851,6 +1969,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     guild.id,
                 )
                 return False
+            async with guild_config.rounds() as rounds:
+                rounds[week_start]["submission_announcement_message_id"] = message.id
+                rounds[week_start]["submission_announcement_channel_id"] = channel.id
         else:
             async with guild_config.rounds() as rounds:
                 published = await self._publish_playlist(
@@ -2646,7 +2767,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command(name="forceprompt")
     @commands.admin_or_permissions(manage_guild=True)
     async def force_prompt(self, ctx, *, prompt: str):
-        """Administratively set the prompt for the target round."""
+        """Administratively set the prompt for the current round."""
         prompt = prompt.strip()
         if not prompt or len(prompt) > 500:
             await self._send_embed(
@@ -2658,11 +2779,10 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             return
         week_start, _, _ = await self._get_weekly_state(ctx.guild)
-        target_week_start = get_prompt_target_week(week_start)
         guild_config = self.config.guild(ctx.guild)
         async with guild_config.rounds() as rounds:
             target_round = rounds.setdefault(
-                target_week_start,
+                week_start,
                 {
                     "announced_phase": None,
                     "prompt": None,
@@ -2672,18 +2792,34 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             target_round["prompt"] = prompt
             target_round["prompt_author_id"] = ctx.author.id
-        current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
-        await self._refresh_results(ctx.guild, (current_week - timedelta(days=7)).isoformat())
+            active_announcement = target_round.get("announced_phase") == "submissions"
+        refreshed = (
+            await self._refresh_submission_announcement(ctx.guild, week_start)
+            if active_announcement
+            else True
+        )
         LOGGER.info(
             "Admin %s force-set prompt for round %s in guild %s",
             ctx.author.id,
-            target_week_start,
+            week_start,
             ctx.guild.id,
         )
+        if not refreshed:
+            await self._send_embed(
+                ctx,
+                "⚠️ Prompt saved, announcement not refreshed",
+                (
+                    f"The administrative prompt for **{week_start}** was saved, but "
+                    "I couldn't update the active submissions announcement."
+                ),
+                colour=EMBED_WARNING,
+                ephemeral=True,
+            )
+            return
         await self._send_embed(
             ctx,
             "✅ Round theme updated",
-            f"Administrative prompt set for the week of **{target_week_start}**.",
+            f"Administrative prompt set for the current week, **{week_start}**.",
             colour=EMBED_SUCCESS,
             ephemeral=True,
         )

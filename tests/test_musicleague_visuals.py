@@ -279,6 +279,8 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIn("mlprompt:2026-12-20", button_ids)
         self.assertEqual(previous["results_message_id"], 99)
+        self.assertEqual(rounds["2026-12-27"]["submission_announcement_message_id"], 99)
+        self.assertEqual(rounds["2026-12-27"]["submission_announcement_channel_id"], 5)
         results.kwargs["files"][0].close()
         opening.kwargs["files"][0].close()
 
@@ -291,6 +293,99 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rounds["2027-01-03"]["prompt"], "Rain")
         self.cog._refresh_results.assert_awaited_once_with(guild, "2026-12-20")
         self.assertTrue(self.cog._theme_is_chosen(rounds, "2026-12-20"))
+
+    async def test_force_prompt_updates_current_round_and_active_announcement(self):
+        rounds = {
+            "2026-12-27": {
+                "announced_phase": "submissions",
+                "prompt": "Old theme",
+                "submissions": [],
+                "votes": {},
+            }
+        }
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config = MagicMock()
+        config.rounds.return_value = context
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-27", "submissions", "UTC")
+        )
+        self.cog._refresh_submission_announcement = AsyncMock(return_value=True)
+        self.cog._send_embed = AsyncMock()
+        ctx = MagicMock()
+        ctx.author.id = 10
+
+        await self.cog.force_prompt(ctx, prompt="Admin theme")
+
+        self.assertEqual(rounds["2026-12-27"]["prompt"], "Admin theme")
+        self.assertNotIn("2027-01-03", rounds)
+        self.cog._refresh_submission_announcement.assert_awaited_once_with(
+            ctx.guild, "2026-12-27"
+        )
+        self.assertIn("current week", self.cog._send_embed.await_args.args[2])
+
+    async def test_refresh_submission_announcement_replaces_theme_in_place(self):
+        rounds = {
+            "2026-12-27": {
+                "announced_phase": "submissions",
+                "prompt": "New admin theme",
+                "submissions": [],
+                "votes": {},
+                "submission_announcement_message_id": 99,
+                "submission_announcement_channel_id": 5,
+            }
+        }
+
+        class Rounds:
+            def __call__(self):
+                return self
+
+            def __await__(self):
+                async def get():
+                    return rounds
+                return get().__await__()
+
+            async def __aenter__(self):
+                return rounds
+
+            async def __aexit__(self, *args):
+                return False
+
+        config = MagicMock()
+        config.rounds = Rounds()
+        config.timezone = AsyncMock(return_value="UTC")
+        config.notification_role_id = AsyncMock(return_value=None)
+        config.announcement_channel_id = AsyncMock(return_value=5)
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._dynamic_items_registered = True
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 5
+        message = MagicMock(id=99, edit=AsyncMock())
+        channel.fetch_message = AsyncMock(return_value=message)
+        guild = MagicMock()
+        guild.get_channel.return_value = channel
+
+        self.assertTrue(
+            await self.cog._refresh_submission_announcement(guild, "2026-12-27")
+        )
+        edit = message.edit.await_args.kwargs
+        text = "\n".join(
+            item.content
+            for item in edit["view"].walk_children()
+            if isinstance(item, discord.ui.TextDisplay)
+        )
+        self.assertIn("New admin theme", text)
+        self.assertTrue(
+            any(
+                isinstance(item, discord.ui.MediaGallery)
+                for item in edit["view"].walk_children()
+            )
+        )
+        edit["attachments"][0].close()
 
     async def test_legacy_embed_fallback_attaches_banner(self):
         destination = MagicMock(send=AsyncMock())
