@@ -465,6 +465,76 @@ if hasattr(discord.ui, "DynamicItem"):
             )
 
 
+class ChangeSubmissionButton(discord.ui.Button):
+    def __init__(self, cog, guild_id, user_id):
+        super().__init__(
+            label="Change submission",
+            emoji="✏️",
+            style=discord.ButtonStyle.secondary,
+        )
+        self.cog = cog
+        self.guild_id = guild_id
+        self.user_id = user_id
+
+    async def callback(self, interaction):
+        if (
+            interaction.guild is None
+            or interaction.guild.id != self.guild_id
+            or interaction.user.id != self.user_id
+        ):
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
+                    "🔒 Not your submission",
+                    "Only the player who submitted this song can change it here.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+        week_start, phase, _ = await self.cog._get_weekly_state(interaction.guild)
+        if phase != "submissions":
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
+                    "Submissions are closed",
+                    "This round's lineup is locked in. You can change your song "
+                    "when the next submission round opens.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+        rounds = await self.cog.config.guild(interaction.guild).rounds()
+        song = next(
+            (
+                song
+                for song in rounds.get(week_start, {}).get("submissions", [])
+                if song.get("user_id") == interaction.user.id
+            ),
+            None,
+        )
+        if song is None:
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
+                    "Submission not found",
+                    "Submit a song for the current round before changing it.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_modal(
+            SubmitSongModal(
+                self.cog,
+                interaction.guild.id,
+                replacing=True,
+                default_url=song.get("original_url") or song.get("url"),
+            )
+        )
+
+
 class ChooseThemeModal(discord.ui.Modal):
     def __init__(self, cog, guild_id, week_start):
         super().__init__(title="Choose the theme", timeout=600)
@@ -507,13 +577,17 @@ class ChooseThemeModal(discord.ui.Modal):
 
 
 class SubmitSongModal(discord.ui.Modal):
-    def __init__(self, cog, guild_id):
-        super().__init__(title="Submit a song", timeout=300)
+    def __init__(self, cog, guild_id, replacing=False, default_url=None):
+        super().__init__(
+            title="Change your submission" if replacing else "Submit a song",
+            timeout=300,
+        )
         self.cog = cog
         self.guild_id = guild_id
         self.url_input = discord.ui.TextInput(
             label="Song link",
             placeholder="Paste a Spotify or YouTube Music/YouTube track link",
+            default=str(default_url or ""),
             required=True,
             max_length=2048,
         )
@@ -539,9 +613,13 @@ class SubmitSongModal(discord.ui.Modal):
             interaction.user.id,
             self.url_input.value,
         )
+        embed, view = await self.cog._submission_confirmation(
+            guild, interaction.user.id, title, description, colour
+        )
         await self.cog._edit_original_with_embed(
             interaction,
-            _music_league_embed(title, description, colour),
+            embed,
+            view=view,
         )
 
 
@@ -802,6 +880,29 @@ class MusicLeague(commands.Cog, name="musicleague"):
         else:
             view.add_item(SubmitSongButton())
         return view
+
+    async def _submission_confirmation(
+        self, guild, user_id, title, description, colour
+    ):
+        embed = _music_league_embed(title, description, colour)
+        if colour != EMBED_SUCCESS:
+            return embed, None
+        week_start, phase, _ = await self._get_weekly_state(guild)
+        if phase != "submissions":
+            return embed, None
+        rounds = await self.config.guild(guild).rounds()
+        submissions = rounds.get(week_start, {}).get("submissions", [])
+        for number, song in enumerate(submissions, start=1):
+            if song.get("user_id") != user_id:
+                continue
+            embed.description += (
+                "\n\n### Here's your playlist entry\n"
+                + self._submission_component_text(number, song, guild)
+            )
+            view = discord.ui.View(timeout=600)
+            view.add_item(ChangeSubmissionButton(self, guild.id, user_id))
+            return embed, view
+        return embed, None
 
     async def cog_load(self):
         if self._components_v2_available():
@@ -2799,11 +2900,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
             ctx.author.id,
             url,
         )
-        await self._send_embed(
+        embed, view = await self._submission_confirmation(
+            ctx.guild, ctx.author.id, title, description, colour
+        )
+        await self._send_embed_object(
             ctx,
-            title,
-            description,
-            colour=colour,
+            embed,
+            view=view,
             ephemeral=True,
         )
 

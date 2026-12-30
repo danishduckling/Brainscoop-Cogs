@@ -425,6 +425,45 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(colour, self.module.EMBED_SUCCESS)
                 self.assertEqual(rounds["2026-12-20"]["submissions"][0]["url"], url)
 
+    async def test_submission_confirmation_previews_playlist_entry_and_allows_changes(self):
+        song = {
+            "user_id": 7,
+            "title": "Song",
+            "artist": "Artist",
+            "album": "Album",
+            "url": "https://open.spotify.com/track/abc",
+            "spotify_url": "https://open.spotify.com/track/abc",
+            "youtube_music_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "spotify_link_kind": "direct",
+            "ytm_link_kind": "direct",
+        }
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-20", "submissions", "UTC")
+        )
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.rounds = AsyncMock(
+            return_value={"2026-12-20": {"submissions": [song]}}
+        )
+        guild = MagicMock(id=42, emojis=[])
+
+        embed, view = await self.cog._submission_confirmation(
+            guild, 7, "✅ Song added", "Saved.", self.module.EMBED_SUCCESS
+        )
+
+        self.assertIn("### Here's your playlist entry", embed.description)
+        self.assertIn("[Listen on Spotify]", embed.description)
+        self.assertIn("[Listen on YouTube Music]", embed.description)
+        self.assertEqual(view.children[0].label, "Change submission")
+
+        interaction = MagicMock()
+        interaction.guild = guild
+        interaction.user.id = 7
+        interaction.response.send_modal = AsyncMock()
+        await view.children[0].callback(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, self.module.SubmitSongModal)
+        self.assertEqual(modal.url_input.default, song["url"])
+
     async def test_spotify_short_link_requires_a_verified_track_redirect(self):
         resolver = self.module.TrackResolver()
         resolver.http = MagicMock()
