@@ -133,17 +133,54 @@ artist. Admins can inspect or repair entries with `/musicleague identity`,
 `/musicleague forceresolve`, `/musicleague manuallinks`, and
 `/musicleague forceaccept`. Players can add a verified missing Spotify link
 with `/musicleague upgradelink spotify_url:<url>`.
+Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
+Members of that role may also run `/musicleague forceresolve`,
+`/musicleague forceprompt`, and `/musicleague triggerphase`; it grants no
+other Music League permissions. Omit `role` to clear the setting.
 
 For testing, a bot admin or server administrator can run
 `/musicleague restart confirm:True` to permanently clear this server's game
 history, including submissions, votes, themes, results, and cached track
-identities. The announcement channel, notification role, time zone, and
-duplicate policies are retained. The restart opens submissions immediately
+identities. The announcement channel, notification role, Game Master role,
+time zone, and duplicate policies are retained. The restart opens submissions immediately
 and posts the new phase without a role ping when possible. If the scheduled
 phase is voting, submissions remain open for the rest of that week unless an
 admin runs `/musicleague triggerphase voting`. Existing Discord messages are
 not deleted, but old playlist vote buttons expire. Omit confirmation to see
 the warning without clearing data.
+
+### Music League command reference
+
+Unless noted otherwise, **Admin** means a Red bot admin or a server member
+with Manage Server. **Game Master** means a member of the role configured with
+`/musicleague gamemaster`.
+
+| Command | Who can use it | Purpose |
+| --- | --- | --- |
+| `/musicleague` | Everyone | Show the current week, phase, theme status, and schedule time zone. |
+| `/musicleague preview` | Admin | Post a public gallery demonstrating the messages and controls the cog can generate. |
+| `/musicleague timezone timezone_name:<IANA zone>` | Admin | Set the time zone used for Sunday/Wednesday phase changes. |
+| `/musicleague duplicatescope scope:<round\|league>` | Admin | Choose whether duplicate detection checks only this round or all league history. |
+| `/musicleague sameworkpolicy policy:<block\|warn\|off>` | Admin | Choose how to handle live, acoustic, remix, or other same-work versions. |
+| `/musicleague identity member:<member>` | Admin | Inspect the stored resolver identity for the member's current submission. |
+| `/musicleague forceresolve member:<member>` | Admin or Game Master | Ignore the cached identity and resolve the member's current submission again. |
+| `/musicleague manuallinks member:<member> [spotify_url] [youtube_music_url]` | Admin | Set verified direct service links for a resolved submission. |
+| `/musicleague forceaccept member:<member> url:<url>` | Admin | Submit or replace a member's song while bypassing duplicate blocking. |
+| `/musicleague channel channel:<channel>` | Admin | Set the public channel for phase, results, and playlist announcements. |
+| `/musicleague notifyrole role role:<role>` | Admin | Set the role mentioned when submissions or voting open. |
+| `/musicleague notifyrole remove` | Admin | Clear the announcement notification role. |
+| `/musicleague gamemaster [role:<role>]` | Admin | Set the Game Master role; omit `role` to clear it. |
+| `/musicleague forceprompt prompt:<text>` | Admin or Game Master | Set or replace the current round's theme and refresh an active submissions announcement. |
+| `/musicleague restart confirm:<True\|False>` | Bot admin or Administrator | Clear game history and reopen submissions; settings are retained. |
+| `/musicleague triggerphase phase:<submissions\|voting>` | Admin or Game Master | Force the current round into a phase and publish its announcement. |
+| `/musicleague submit url:<url>` | Everyone during submissions | Submit a song or replace the caller's current submission. |
+| `/musicleague upgradelink spotify_url:<url>` | Current submitter | Add a verified Spotify direct link to the caller's current submission. |
+| `/musicleague playlist` | Everyone during voting | Show the public playlist privately through a slash response. Prefix use remains public. |
+| `/musicleague scoreboard` | Everyone | Show the previous completed round's scores and winners. |
+| `/musicleague prompt prompt:<text>` | Current round winner(s) | Set the prompt for the round after next; the first tied winner to choose wins the choice. |
+| `/musicleague vote song_number:<number> points:<1\|2\|3>` | Players | Privately allocate points to a non-self submission within the seven-point ballot. |
+| `/musicleague unvote song_number:<number>` | Players | Remove the caller's points from one song. |
+| `/musicleague myvotes` | Players | Privately show the caller's ballot and remaining points. |
 
 ## Cogs
 
@@ -193,14 +230,91 @@ it is retried without repeating the completed bans. Warnings posted before
 this update were not tracked and must be removed manually. A pending review
 does not pause or cancel any ban deadline already announced by a warning.
 
-| Package | Status | Notes |
-| --- | --- | --- |
-| `utilitycommands` | Implemented | Modular collection of simple community commands. `/say` and `[p]say` send bot-authored text and attachments. Bot owners can manage a persistent playing, listening, watching, competing, or streaming presence with the `/botstatus` subcommands. Commands are split into focused mixins so more features can be added independently. |
-| `restrictedaccess` | Implemented | Configure channels and roles with `/restricted channel`, `/restricted role`, `/restricted reviewchannel`, and `/restricted staffrole`. `/restricted restrict` and `/restricted unrestrict` apply or remove only the configured role. The pinned panel collects private access requests; moderators approve or deny them in the review channel. A persisted schedule posts a one-week warning every three calendar months and bans members still holding the restricted role unless they have an exempt role. Requires Manage Roles, Pin Messages, Ban Members, and the privileged Server Members intent for the complete workflow. |
-| `musicleague` | Implemented | Bot-managed weekly playlists with `/musicleague submit url:<link>`, `/musicleague playlist`, `/musicleague vote`, `/musicleague unvote`, `/musicleague myvotes`, `/musicleague scoreboard`, and `/musicleague prompt`; submission metadata and cross-platform identities are resolved with keyless providers and persisted for duplicate detection. Playlists show only direct Spotify and YouTube links, omitting unverified counterparts. The submission announcement emphasizes the weekly theme and includes a Submit a song button that opens a private link form. Playlist Vote buttons privately offer 1–3 point choices and vote removal, preserving the 7-point ballot and self-vote restrictions. Announcements and command responses use gold-accented Components V2 layouts, with standard embeds as a compatibility fallback. Submission announcements and the first playlist page show the Music League banner. Admins can post a gallery of sample messages with `/musicleague preview`; every sample states when users see it and whether it is ephemeral, and all gallery controls are disabled. Successful submissions receive a private confirmation showing the entry as it will appear in the playlist, including its available Spotify and YouTube Music links, plus a prefilled "Change submission" button. The previous round's winner sets the prompt for the round after next. When submissions open, a separate results message congratulates the winner(s), shows the top 3 ranking, pings only them, and offers a "Choose the theme" button (only winners can use it; it is disabled once a theme is set), followed by the new round's announcement. Tied winners share the win, and the first tied winner to submit a prompt sets it. Players cannot vote for their own entries or submit an already-used track. Admins configure the schedule time zone, announcement channel, duplicate rules, and notification role; they can inspect, force-resolve, manually repair, or override submissions. Playlists use privacy-preserving Components V2 messages, automatically published at voting open. If no songs were submitted, voting is skipped and a notice gives the next submission opening time. The schedule defaults to UTC. |
-| `extendedmodlog` | Fork | Based on [TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog), with local configurable ban logging and a retained license file. |
-| `guildstats` | Fork | Locally maintained adaptation of [AAA3A's GuildStats at `01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da`](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats), retaining the original MIT license and author credit. It uses a restrained slate dashboard theme, supersampled SVG icons, smoothed activity charts, and 30-day community-pulse metrics alongside labeled refresh/chart/close controls. The separate `AAA3A_utils` cog repository is not required. |
-| `cmdlog` | Fork | Unmodified package from [Vexed01/Vex-Cogs at `87e0a81b15b8103fc59e29153b8970f5bb1579cb`](https://github.com/Vexed01/Vex-Cogs/tree/87e0a81b15b8103fc59e29153b8970f5bb1579cb/cmdlog). CmdLog and its bundled utilities retain their GPL-3.0 license in `cmdlog/LICENSE.txt`. |
+### Utility Commands (`utilitycommands`)
+
+**Status:** Implemented
+
+- Provides `/say` and `[p]say` for bot-authored text and attachments.
+- Lets bot owners manage a persistent playing, listening, watching, competing,
+  or streaming presence through `/botstatus`.
+- Splits commands into focused mixins so more features can be added
+  independently.
+
+### Restricted Access (`restrictedaccess`)
+
+**Status:** Implemented
+
+- Configure channels and roles with `/restricted channel`, `/restricted role`,
+  `/restricted reviewchannel`, and `/restricted staffrole`.
+- `/restricted restrict` and `/restricted unrestrict` add or remove only the
+  configured restricted role.
+- A pinned panel collects private access requests. Moderators approve or deny
+  them in the configured review channel.
+- A persisted schedule posts a one-week warning every three calendar months and
+  bans members who still have the restricted role, unless they have an exempt
+  role.
+- The complete workflow requires Manage Roles, Pin Messages, Ban Members, and
+  Discord's privileged Server Members intent.
+
+### Music League (`musicleague`)
+
+**Status:** Implemented
+
+- Manages weekly playlists with submission, voting, score, playlist, and prompt
+  commands.
+- Resolves submission metadata and cross-platform identities through keyless
+  providers, then persists verified identities for duplicate detection.
+- Shows direct Spotify and YouTube links while omitting unverified counterpart
+  links.
+- Uses a private submission form and point-based playlist voting. Players
+  cannot vote for themselves or submit a track that has already been used.
+- Uses gold-accented Discord Components V2 layouts when available, with standard
+  embeds as a compatibility fallback.
+- Includes the Music League banner in submission announcements and on the
+  first playlist page.
+- Sends successful submitters a private preview of their playlist entry, with
+  available service links and a prefilled **Change submission** button.
+- Lets admins preview public and private message designs with
+  `/musicleague preview`.
+- Announces the previous round's results before the next round opens. Only
+  winners can use the **Choose the theme** button, and the first tied winner to
+  submit a prompt chooses the next theme.
+- Lets admins configure the schedule time zone, announcement channel,
+  duplicate rules, and notification role. They can also inspect, force-resolve,
+  manually repair, or override submissions.
+- Publishes voting playlists automatically at the start of voting. If no songs
+  were submitted, voting is skipped and the next submission opening time is
+  announced. The default schedule uses UTC.
+
+### ExtendedModLog (`extendedmodlog`)
+
+**Status:** Fork
+
+Based on
+[TrustyJAID/Trusty-cogs at `596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b`](https://github.com/TrustyJAID/Trusty-cogs/tree/596f3c9c3c3e5766c9e9bc43fb230a4334d2d29b/extendedmodlog),
+with locally configurable ban logging and a retained license file.
+
+### GuildStats (`guildstats`)
+
+**Status:** Fork
+
+Locally maintained from
+[AAA3A's GuildStats at `01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da`](https://github.com/AAA3A-AAA3A/AAA3A-cogs/tree/01b7c6f3f8a46516decb0ccaeb3f8c36f5ac70da/guildstats),
+retaining the original MIT license and author credit.
+
+- Uses a restrained slate dashboard theme and supersampled SVG icons.
+- Includes smoothed activity charts and 30-day community-pulse metrics.
+- Provides labeled refresh, chart, and close controls.
+- Does not require the separate `AAA3A_utils` cog repository.
+
+### CmdLog (`cmdlog`)
+
+**Status:** Fork
+
+Unmodified package from
+[Vexed01/Vex-Cogs at `87e0a81b15b8103fc59e29153b8970f5bb1579cb`](https://github.com/Vexed01/Vex-Cogs/tree/87e0a81b15b8103fc59e29153b8970f5bb1579cb/cmdlog).
+CmdLog and its bundled utilities retain their GPL-3.0 license in
+`cmdlog/LICENSE.txt`.
 
 Installing a cog does not mean it is feature-complete. Check its cog information
 and release notes before enabling it on a production bot.
