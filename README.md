@@ -95,10 +95,9 @@ fallback. Every public Music League message includes the supplied banner;
 ephemeral command responses and private prompts omit it. The submissions
 announcement gives the weekly theme a prominent
 headline, breaks the instructions into short sections, and shows a live
-submission deadline. The submission button privately tells players who have
-already submitted to use `/musicleague submit` if they want to replace their
-song. Playlist entries retain their artwork thumbnails where
-available. Longer player-facing messages use clear section headings to make the
+submission deadline. Players who have already submitted can use the submission
+button to privately view their entry and change it. Playlist entries retain their
+artwork thumbnails where available. Longer player-facing messages use clear section headings to make the
 next step easy to spot. Playlist service links use the server's custom
 `Spotify` and `Youtube` emoji when available; the link labels remain readable
 without them. `/musicleague preview` includes branded samples for public
@@ -158,7 +157,8 @@ other Music League permissions. Omit `role` to clear the setting.
 For testing, a bot admin or server administrator can run
 `/musicleague restart confirm:True` to permanently clear this server's game
 history, including submissions, votes, themes, results, and cached track
-identities. The announcement channel, notification role, Game Master role,
+identities. The private warning includes a confirmation button. The announcement
+channel, notification role, Game Master role,
 time zone, and duplicate policies are retained. The restart opens submissions immediately
 and posts the new phase without a role ping when possible. If the scheduled
 phase is voting, submissions remain open for the rest of that week unless an
@@ -230,6 +230,8 @@ history, and any existing review thread can still be resolved and closed.
 If a review cannot find the restricted channel, `[p]restricted` shows the
 configured channel ID even when it is absent from the bot's cache; review
 threads also try to fetch the configured channel from Discord.
+If no restricted channel is configured, review errors offer a channel selector;
+configuring it still requires the same permissions as `/restricted channel`.
 Setting `/restricted channel` succeeds only after the instructions are pinned;
 the appearance of a posted message alone does not confirm the setting was saved.
 If pinning fails, check the bot's Pin Messages permission and the channel's
