@@ -139,7 +139,6 @@ def _submission_open_embed(
     week_start,
     timezone_name,
     prompt,
-    winner_user_ids=None,
     submit_button_available=True,
 ):
     timezone = pytz.timezone(timezone_name)
@@ -194,17 +193,53 @@ def _submission_open_embed(
         ),
         inline=False,
     )
-    if winner_user_ids:
-        target_week_start = get_prompt_target_week(week_start)
-        embed.add_field(
-            name="Last round's champions",
-            value=(
-                f"Your next challenge is to choose the theme for the week of "
-                f"**{target_week_start}** with `/musicleague prompt`."
-            ),
-            inline=False,
-        )
     embed.set_footer(text=f"Music League · Week of {week_start} · Let the playlist begin!")
+    return embed
+
+
+def _results_embed(week_start, round_data, button_available=True, theme_chosen=False):
+    scores = get_round_scores(round_data)
+    winners = ", ".join(f"<@{user_id}>" for user_id in get_round_winners(round_data))
+    target_week_start = get_prompt_target_week(get_prompt_target_week(week_start))
+    if theme_chosen:
+        prize = f"The theme for the week of **{target_week_start}** is locked in."
+    else:
+        how = (
+            "Press **Choose the theme** below"
+            if button_available
+            else "Use `/musicleague prompt`"
+        )
+        prize = (
+            f"**Your prize: you pick the theme** for the week of **{target_week_start}**.\n"
+            f"{how}. Only a winner can do this, and in a tie the first pick counts."
+        )
+    ranked = sorted(
+        round_data.get("submissions", []),
+        key=lambda song: scores[str(song["user_id"])],
+        reverse=True,
+    )
+    medals = ("🥇", "🥈", "🥉")
+    lines = []
+    for rank, song in enumerate(ranked[:3], start=1):
+        score = scores[str(song["user_id"])]
+        # Competition ranking, so tied songs share a medal.
+        rank = 1 + sum(value > score for value in scores.values())
+        medal = medals[rank - 1] if rank <= len(medals) else f"`{rank:02d}`"
+        title = discord.utils.escape_mentions(
+            discord.utils.escape_markdown(str(song.get("title") or "Unknown track")[:80])
+        )
+        lines.append(
+            f"{medal} **{title}** · <@{song['user_id']}> · "
+            f"{score} point{'s' if score != 1 else ''}"
+        )
+    if len(ranked) > 3:
+        lines.append(f"…and {len(ranked) - 3} more in `/musicleague scoreboard`.")
+    embed = _music_league_embed(
+        f"🏆 Results for the week of {week_start}",
+        f"## 👑 {winners} won!\n{prize}",
+        EMBED_SUCCESS,
+    )
+    embed.add_field(name="Top 3", value="\n".join(lines)[:1024], inline=False)
     return embed
 
 
@@ -383,6 +418,93 @@ if hasattr(discord.ui, "DynamicItem"):
                 SubmitSongModal(cog, interaction.guild.id)
             )
 
+    class ChooseThemeButton(
+        discord.ui.DynamicItem[discord.ui.Button],
+        template=r"^mlprompt:(?P<week_start>\d{4}-\d{2}-\d{2})$",
+    ):
+        def __init__(self, week_start, theme_chosen=False):
+            self.week_start = week_start
+            button = discord.ui.Button(
+                label="Theme chosen" if theme_chosen else "Choose the theme",
+                emoji="👑",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"mlprompt:{week_start}",
+                disabled=theme_chosen,
+            )
+            super().__init__(button)
+
+        @classmethod
+        async def from_custom_id(cls, _interaction, _item, match):
+            return cls(match["week_start"])
+
+        async def callback(self, interaction):
+            cog = interaction.client.get_cog("musicleague")
+            if cog is None or interaction.guild is None:
+                await _respond_with_music_league_embed(
+                    interaction,
+                    _music_league_embed(
+                        "Music League unavailable",
+                        "The theme controls are temporarily unavailable.",
+                        EMBED_ERROR,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            error = await cog._theme_choice_error(
+                interaction.guild, interaction.user.id, self.week_start
+            )
+            if error is not None:
+                await cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed("⚠️ Theme not set", error, EMBED_WARNING),
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.send_modal(
+                ChooseThemeModal(cog, interaction.guild.id, self.week_start)
+            )
+
+
+class ChooseThemeModal(discord.ui.Modal):
+    def __init__(self, cog, guild_id, week_start):
+        super().__init__(title="Choose the theme", timeout=600)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.week_start = week_start
+        self.theme_input = discord.ui.TextInput(
+            label="Playlist theme",
+            placeholder="Songs for a midnight drive",
+            required=True,
+            max_length=500,
+        )
+        self.add_item(self.theme_input)
+
+    async def on_submit(self, interaction):
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
+                    "🔒 Form expired",
+                    "This form is no longer valid for this server.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        title, description, colour = await self.cog._set_winner_prompt(
+            guild,
+            interaction.user.id,
+            self.theme_input.value,
+            results_week_start=self.week_start,
+        )
+        await self.cog._edit_original_with_embed(
+            interaction,
+            _music_league_embed(title, description, colour),
+        )
+
 
 class SubmitSongModal(discord.ui.Modal):
     def __init__(self, cog, guild_id):
@@ -541,6 +663,129 @@ class MusicLeague(commands.Cog, name="musicleague"):
             view=view,
         )
 
+    def _results_view(self, week_start, theme_chosen):
+        if not self._dynamic_items_registered:
+            return None
+        view = discord.ui.View(timeout=None)
+        view.add_item(ChooseThemeButton(week_start, theme_chosen))
+        return view
+
+    @staticmethod
+    def _theme_is_chosen(rounds, results_week_start):
+        target = get_prompt_target_week(get_prompt_target_week(results_week_start))
+        return bool(rounds.get(target, {}).get("prompt"))
+
+    async def _post_results(self, guild, channel, week_start):
+        rounds = await self.config.guild(guild).rounds()
+        round_data = rounds[week_start]
+        chosen = self._theme_is_chosen(rounds, week_start)
+        try:
+            message = await self._send_embed_object(
+                channel,
+                _results_embed(week_start, round_data, self._dynamic_items_registered, chosen),
+                view=self._results_view(week_start, chosen),
+                allowed_mentions=discord.AllowedMentions(
+                    users=[discord.Object(id=i) for i in get_round_winners(round_data)],
+                    everyone=False,
+                    roles=False,
+                ),
+            )
+        except discord.HTTPException:
+            LOGGER.exception(
+                "Failed to post results for round %s in guild %s", week_start, guild.id
+            )
+            return False
+        async with self.config.guild(guild).rounds() as rounds:
+            rounds[week_start]["results_message_id"] = message.id
+            rounds[week_start]["results_channel_id"] = channel.id
+        return True
+
+    async def _refresh_results(self, guild, week_start):
+        """Disable the theme button on posted results once a theme is set."""
+        rounds = await self.config.guild(guild).rounds()
+        round_data = rounds.get(week_start, {})
+        message_id = round_data.get("results_message_id")
+        if message_id is None or not self._theme_is_chosen(rounds, week_start):
+            return
+        channel = guild.get_channel(round_data.get("results_channel_id"))
+        if channel is None:
+            return
+        embed = _results_embed(week_start, round_data, theme_chosen=True)
+        controls = self._results_view(week_start, True)
+        layout_view = _music_league_layout_view(embed, controls=controls)
+        try:
+            message = await channel.fetch_message(message_id)
+            if layout_view is not None:
+                await message.edit(
+                    view=layout_view, allowed_mentions=discord.AllowedMentions.none()
+                )
+            else:
+                await message.edit(embed=embed, view=controls)
+        except discord.HTTPException:
+            LOGGER.warning(
+                "Could not update results message for round %s in guild %s",
+                week_start,
+                guild.id,
+                exc_info=True,
+            )
+
+    async def _theme_choice_error(self, guild, user_id, results_week_start=None):
+        week_start, _, _ = await self._get_weekly_state(guild)
+        current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
+        previous_week_start = (current_week - timedelta(days=7)).isoformat()
+        if results_week_start not in (None, previous_week_start):
+            return "The time to choose that theme has passed."
+        rounds = await self.config.guild(guild).rounds()
+        previous_round = rounds.get(previous_week_start)
+        winners = get_round_winners(previous_round) if previous_round else []
+        if not winners:
+            return "The previous round has no scored winner yet."
+        if user_id not in winners:
+            return "Only a winner of the previous round can choose this prompt."
+        target = rounds.get(get_prompt_target_week(week_start), {})
+        if target.get("prompt_author_id") not in (None, user_id):
+            return "Another tied winner has already set this prompt."
+        return None
+
+    async def _set_winner_prompt(self, guild, user_id, prompt, results_week_start=None):
+        prompt = prompt.strip()
+        if not prompt:
+            return "Choose a theme", "Enter a prompt for the next playlist.", EMBED_WARNING
+        if len(prompt) > 500:
+            return (
+                "⚠️ Theme is too long",
+                "Prompts must be 500 characters or fewer.",
+                EMBED_WARNING,
+            )
+        week_start, _, _ = await self._get_weekly_state(guild)
+        current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
+        previous_week_start = (current_week - timedelta(days=7)).isoformat()
+        target_week_start = get_prompt_target_week(week_start)
+        # The lock makes "first tied winner wins" hold for simultaneous submissions.
+        async with self._announcement_locks.setdefault(guild.id, asyncio.Lock()):
+            error = await self._theme_choice_error(guild, user_id, results_week_start)
+            if error is not None:
+                return "⚠️ Theme not set", error, EMBED_WARNING
+            async with self.config.guild(guild).rounds() as rounds:
+                target_round = rounds.setdefault(
+                    target_week_start,
+                    {
+                        "announced_phase": None,
+                        "prompt": None,
+                        "submissions": [],
+                        "votes": {},
+                    },
+                )
+                target_round["prompt"] = prompt
+                target_round["prompt_author_id"] = user_id
+        await self._refresh_results(guild, previous_week_start)
+        return (
+            "✅ Playlist theme set",
+            f"### Your theme is locked in!\n\n**Week of {target_week_start}**\n\n"
+            "Start thinking about the song that will set the mood!",
+            EMBED_SUCCESS,
+        )
+
     def _submission_button_view(self, preview=False):
         if not preview and not self._dynamic_items_registered:
             return None
@@ -565,7 +810,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 "with discord.py %s",
                 getattr(discord, "__version__", "unknown"),
             )
-            self.bot.add_dynamic_items(PlaylistVoteButton, SubmitSongButton)
+            self.bot.add_dynamic_items(PlaylistVoteButton, SubmitSongButton, ChooseThemeButton)
             self._dynamic_items_registered = True
         else:
             LOGGER.error(
@@ -581,7 +826,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         self.weekly_schedule.cancel()
         await self.track_resolver.close()
         if self._dynamic_items_registered:
-            self.bot.remove_dynamic_items(PlaylistVoteButton, SubmitSongButton)
+            self.bot.remove_dynamic_items(PlaylistVoteButton, SubmitSongButton, ChooseThemeButton)
 
     async def _lookup_track(self, guild, url, identity=None, force=False, cache=None):
         guild_config = self.config.guild(guild)
@@ -726,6 +971,19 @@ class MusicLeague(commands.Cog, name="musicleague"):
         timezone = pytz.timezone(timezone_name)
         deadline_date = date.fromisoformat(week_start) + timedelta(days=7)
         return timezone.localize(datetime.combine(deadline_date, datetime.min.time()))
+
+    def _empty_round_embed(self, week_start, timezone_name):
+        # The next round opens at the moment this round's voting would have closed.
+        next_round = int(self._get_voting_deadline(week_start, timezone_name).timestamp())
+        return _music_league_embed(
+            "🔇 No songs this week",
+            (
+                "### No songs were submitted, so there's no voting this round\n\n"
+                f"Submissions for the next round open <t:{next_round}:F> "
+                f"(<t:{next_round}:R>)."
+            ),
+            EMBED_WARNING,
+        )
 
     def _playlist_link_labels(self, song):
         return get_playlist_links(song)
@@ -1163,6 +1421,25 @@ class MusicLeague(commands.Cog, name="musicleague"):
         force_new=False,
     ):
         submissions = round_data.get("submissions", [])
+        if not submissions:
+            timezone_name = await self.config.guild(guild).timezone()
+            try:
+                await self._send_embed_object(
+                    channel,
+                    self._empty_round_embed(week_start, timezone_name),
+                    banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                    files=[_banner_file()],
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.HTTPException:
+                LOGGER.exception(
+                    "Failed to post empty round notice for round %s in guild %s",
+                    week_start,
+                    guild.id,
+                )
+                return False
+            round_data["playlist_published"] = True
+            return True
         if not self._components_v2_available():
             LOGGER.error(
                 "Cannot publish Music League playlist: discord.py %s lacks "
@@ -1394,42 +1671,25 @@ class MusicLeague(commands.Cog, name="musicleague"):
             current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
             previous_week_start = (current_week - timedelta(days=7)).isoformat()
             previous_round = rounds.get(previous_week_start)
-            winner_user_ids = (
-                get_round_winners(previous_round) if previous_round else []
-            )
-            winner_mentions = None
-            if winner_user_ids:
-                winner_mentions = ", ".join(
-                    f"<@{winner_user_id}>" for winner_user_id in winner_user_ids
-                )
-                allowed_mentions = discord.AllowedMentions(
-                    users=[
-                        discord.Object(id=winner_user_id)
-                        for winner_user_id in winner_user_ids
-                    ],
-                    everyone=False,
-                    roles=[role] if role is not None else False,
-                )
-            announcement_content = "\n".join(
-                value
-                for value in (
-                    role.mention if role is not None else None,
-                    winner_mentions,
-                )
-                if value
-            ) or None
+            # Results and the winner's ping get their own message, ahead of the new round.
+            if (
+                previous_round
+                and get_round_winners(previous_round)
+                and (force_phase is not None or not previous_round.get("results_message_id"))
+                and not await self._post_results(guild, channel, previous_week_start)
+            ):
+                return False
             announcement_embed = _submission_open_embed(
                 week_start,
                 timezone_name,
                 current_round.get("prompt"),
-                winner_user_ids,
                 self._dynamic_items_registered,
             )
             try:
                 await self._send_embed_object(
                     channel,
                     announcement_embed,
-                    content=announcement_content,
+                    content=role.mention if role is not None else None,
                     view=self._submission_button_view(),
                     allowed_mentions=allowed_mentions,
                     banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
@@ -1473,11 +1733,14 @@ class MusicLeague(commands.Cog, name="musicleague"):
     async def musicleague(self, ctx):
         """Manage the server's Music League."""
         week_start, phase, timezone_name = await self._get_weekly_state(ctx.guild)
-        phase_description = (
-            "submissions are open"
-            if phase == "submissions"
-            else "voting is open"
-        )
+        phase_description = "submissions are open"
+        if phase == "voting":
+            rounds = await self.config.guild(ctx.guild).rounds()
+            phase_description = (
+                "voting is open"
+                if rounds.get(week_start, {}).get("submissions")
+                else "no voting this round, since no songs were submitted"
+            )
         await self._send_embed(
             ctx,
             "This week in Music League",
@@ -1545,6 +1808,31 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ),
             )
         )
+        sample_week_start = (
+            date.fromisoformat(week_start) - timedelta(days=7)
+        ).isoformat()
+        results_embed = _results_embed(
+            sample_week_start,
+            {
+                "submissions": [{"user_id": ctx.author.id, "title": "Never Gonna Give You Up"}],
+                "votes": {"0": {str(ctx.author.id): 3}},
+            },
+        )
+        results_embed.description += (
+            "\n\n**When you'll see it:** Posted just before the new round opens, if "
+            "last week had a winner.\n"
+            "**Visibility:** Public; only the winners are pinged."
+        )
+        theme_button = discord.ui.View(timeout=None)
+        theme_button.add_item(
+            discord.ui.Button(
+                label="Choose the theme",
+                emoji="👑",
+                style=discord.ButtonStyle.primary,
+                disabled=True,
+            )
+        )
+        await post(results_embed, theme_button)
         opening_embed = _submission_open_embed(
             week_start,
             timezone_name,
@@ -2213,6 +2501,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             target_round["prompt"] = prompt
             target_round["prompt_author_id"] = ctx.author.id
+        current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
+        await self._refresh_results(ctx.guild, (current_week - timedelta(days=7)).isoformat())
         LOGGER.info(
             "Admin %s force-set prompt for round %s in guild %s",
             ctx.author.id,
@@ -2680,6 +2970,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
             await self._enrich_submissions(ctx.guild, submissions)
             prompt = current_round.get("prompt")
             generation = current_round.get("generation")
+        if not submissions:
+            await self._send_embed_object(
+                ctx,
+                self._empty_round_embed(week_start, timezone_name),
+                ephemeral=ctx.interaction is not None,
+            )
+            return
         await self._send_playlist(
             ctx,
             week_start,
@@ -2702,7 +2999,10 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 ctx,
                 "No results yet",
                 (
-                    "### The first round is still underway\n\n"
+                    "### No songs were submitted last round\n\n"
+                    "The leaderboard will return after a round with entries."
+                    if completed_round
+                    else "### The first round is still underway\n\n"
                     "The leaderboard will land here as soon as the first round "
                     "wraps."
                 ),
@@ -2755,86 +3055,18 @@ class MusicLeague(commands.Cog, name="musicleague"):
     @musicleague.command()
     async def prompt(self, ctx, *, prompt: str):
         """Set the prompt for the round after next if you won the previous round."""
-        prompt = prompt.strip()
-        if not prompt:
-            await self._send_embed(
-                ctx,
-                "Choose a theme",
-                "Enter a prompt for the next playlist.",
-                colour=EMBED_WARNING,
-                ephemeral=ctx.interaction is not None,
-            )
-            return
-        if len(prompt) > 500:
-            await self._send_embed(
-                ctx,
-                "⚠️ Theme is too long",
-                "Prompts must be 500 characters or fewer.",
-                colour=EMBED_WARNING,
-                ephemeral=ctx.interaction is not None,
-            )
-            return
-
-        week_start, _, _ = await self._get_weekly_state(ctx.guild)
-        current_week = datetime.strptime(week_start, "%Y-%m-%d").date()
-        previous_week_start = (current_week - timedelta(days=7)).isoformat()
-        target_week_start = get_prompt_target_week(week_start)
-        guild_config = self.config.guild(ctx.guild)
-        error = None
-        response = None
-
-        async with guild_config.rounds() as rounds:
-            previous_round = rounds.get(previous_week_start)
-            winner_user_ids = (
-                get_round_winners(previous_round) if previous_round else []
-            )
-            if not winner_user_ids:
-                error = "The previous round has no scored winner yet."
-            elif ctx.author.id not in winner_user_ids:
-                error = "Only a winner of the previous round can choose this prompt."
-            else:
-                target_round = rounds.setdefault(
-                    target_week_start,
-                    {
-                        "announced_phase": None,
-                        "prompt": None,
-                        "submissions": [],
-                        "votes": {},
-                    },
-                )
-                prompt_author_id = target_round.get("prompt_author_id")
-                if (
-                    prompt_author_id is not None
-                    and prompt_author_id != ctx.author.id
-                ):
-                    error = "Another tied winner has already set this prompt."
-                else:
-                    target_round["prompt"] = prompt
-                    target_round["prompt_author_id"] = ctx.author.id
-                    response = (
-                        f"### Your theme is locked in!\n\n"
-                        f"**Week of {target_week_start}**\n\n"
-                        "Start thinking about the song that will set the mood!"
-                    )
-
-        if error is not None:
-            await self._send_embed(
-                ctx,
-                "⚠️ Theme not set",
-                error,
-                colour=EMBED_WARNING,
-                ephemeral=ctx.interaction is not None,
-            )
-        elif response is not None:
-            await self._send_embed(
-                ctx,
-                "✅ Playlist theme set",
-                response,
-                colour=EMBED_SUCCESS,
-                ephemeral=ctx.interaction is not None,
-            )
-        else:
-            raise RuntimeError("Prompt command did not produce a response.")
+        if ctx.interaction is not None:
+            await ctx.defer(ephemeral=True)
+        title, description, colour = await self._set_winner_prompt(
+            ctx.guild, ctx.author.id, prompt
+        )
+        await self._send_embed(
+            ctx,
+            title,
+            description,
+            colour=colour,
+            ephemeral=ctx.interaction is not None,
+        )
 
     @musicleague.command()
     async def vote(self, ctx, song_number: int, points: int):

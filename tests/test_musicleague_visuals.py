@@ -74,6 +74,27 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.songs[0]["artwork_url"] = "https://example.com/album.png"
 
+    def test_results_embed_shows_only_top_three(self):
+        round_data = {
+            "submissions": [
+                {"user_id": 1, "title": "First"},
+                {"user_id": 2, "title": "Second"},
+                {"user_id": 3, "title": "Third"},
+                {"user_id": 4, "title": "Fourth"},
+            ],
+            "votes": {"99": {"1": 4, "2": 3, "3": 2, "4": 1}},
+        }
+
+        embed = self.module._results_embed("2026-12-20", round_data)
+        ranking = embed.fields[0].value
+
+        self.assertEqual(embed.fields[0].name, "Top 3")
+        self.assertIn("First", ranking)
+        self.assertIn("Second", ranking)
+        self.assertIn("Third", ranking)
+        self.assertNotIn("Fourth", ranking)
+        self.assertIn("…and 1 more", ranking)
+
     async def test_submit_button_checks_current_round_before_opening_modal(self):
         interaction = MagicMock()
         interaction.user.id = 1
@@ -175,6 +196,85 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(attachments[0].filename, "music-league-banner.png")
                 attachments[0].close()
 
+    async def test_empty_round_posts_notice_instead_of_playlist(self):
+        guild = MagicMock()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.timezone = AsyncMock(return_value="UTC")
+        self.cog._send_embed_object = AsyncMock()
+        channel = MagicMock()
+        round_data = {"submissions": []}
+        self.assertTrue(
+            await self.cog._publish_playlist(guild, channel, "2026-12-27", round_data)
+        )
+        call = self.cog._send_embed_object.await_args
+        next_round = int(
+            self.cog._get_voting_deadline("2026-12-27", "UTC").timestamp()
+        )
+        self.assertIn(f"<t:{next_round}:F>", call.args[1].description)
+        self.assertTrue(round_data["playlist_published"])
+        call.kwargs["files"][0].close()
+
+    async def test_new_round_posts_results_with_theme_button_first(self):
+        previous = {
+            "submissions": [{"user_id": 1, "title": "Winner"}, {"user_id": 2, "title": "Other"}],
+            "votes": {"2": {"1": 3}},
+        }
+        rounds = {"2026-12-20": previous, "2026-12-27": {"announced_phase": None}}
+        config = MagicMock()
+        config.announcement_channel_id = AsyncMock(return_value=5)
+        config.notification_role_id = AsyncMock(return_value=None)
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+
+        class Rounds:
+            def __call__(self):
+                return self
+
+            def __await__(self):
+                async def get():
+                    return rounds
+                return get().__await__()
+
+            async def __aenter__(self):
+                return rounds
+
+            async def __aexit__(self, *args):
+                return False
+
+        config.rounds = Rounds()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._dynamic_items_registered = True
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-27", "submissions", "UTC")
+        )
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 5
+        channel.send = AsyncMock(return_value=MagicMock(id=99))
+        guild = MagicMock()
+        guild.get_channel.return_value = channel
+
+        self.assertTrue(await self.cog._announce_phase(guild))
+        results, opening = channel.send.await_args_list
+        self.assertEqual([u.id for u in results.kwargs["allowed_mentions"].users], [1])
+        button_ids = [
+            getattr(item, "custom_id", None) for item in results.kwargs["view"].walk_children()
+        ]
+        self.assertIn("mlprompt:2026-12-20", button_ids)
+        self.assertEqual(previous["results_message_id"], 99)
+        opening.kwargs["files"][0].close()
+
+        self.cog._get_weekly_state.return_value = ("2026-12-27", "voting", "UTC")
+        self.assertIsNone(await self.cog._theme_choice_error(guild, 1, "2026-12-20"))
+        self.assertIn("winner", await self.cog._theme_choice_error(guild, 2, "2026-12-20"))
+        self.cog._refresh_results = AsyncMock()
+        title, _, _ = await self.cog._set_winner_prompt(guild, 1, "Rain", "2026-12-20")
+        self.assertIn("set", title)
+        self.assertEqual(rounds["2027-01-03"]["prompt"], "Rain")
+        self.cog._refresh_results.assert_awaited_once_with(guild, "2026-12-20")
+        self.assertTrue(self.cog._theme_is_chosen(rounds, "2026-12-20"))
+
     async def test_legacy_embed_fallback_attaches_banner(self):
         destination = MagicMock(send=AsyncMock())
         banner = self.module._banner_file()
@@ -193,6 +293,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
     async def test_preview_uses_static_banner_and_disabled_controls(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
         ctx = MagicMock()
+        ctx.author.id = 1
         ctx.send = AsyncMock()
         spotify = MagicMock()
         spotify.name = "Spotify"
@@ -249,6 +350,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         live_view = interaction.edit_original_response.await_args.kwargs["view"]
 
         ctx = MagicMock()
+        ctx.author.id = 1
         ctx.guild.emojis = []
         ctx.send = AsyncMock()
         await self.cog.preview_messages(ctx)
@@ -356,6 +458,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             search=AsyncMock(return_value=[]),
         )
         resolver.musicbrainz = MagicMock(get=AsyncMock(return_value=None))
+        resolver.listenbrainz = MagicMock(get=AsyncMock(return_value=None))
         for parsed, expected_field, missing_field in (
             ({"platform": "spotify", "source_id": "abc123"}, "spotify_url", "ytm_url"),
             ({"platform": "youtube", "source_id": "video123"}, "ytm_url", "spotify_url"),

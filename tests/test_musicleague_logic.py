@@ -17,6 +17,7 @@ from musicleague.logic import (
     parse_music_link,
     remove_vote,
     score_track_match,
+    select_audio_version,
     select_best_track_match,
 )
 
@@ -369,8 +370,30 @@ class TrackResolverLogicTests(unittest.TestCase):
             select_best_track_match(source, [close, exact]),
             (exact, 1.0),
         )
-        ambiguous = [dict(exact), dict(exact, video_id="other")]
+        duplicates = [dict(exact), dict(exact, video_id="other")]
+        self.assertEqual(select_best_track_match(source, duplicates)[0]["video_id"], "exact")
+        ambiguous = [dict(exact), dict(exact, title="Midnight Songs", video_id="other")]
         self.assertIsNone(select_best_track_match(source, ambiguous))
+
+    def test_album_names_containing_at_are_not_live(self):
+        def flags(title, album=None):
+            return normalize_track_parts(title, ["Artist"], album)["version_flags"]
+
+        self.assertNotIn("live", flags("Bohemian Rhapsody", "A Night At The Opera"))
+        self.assertIn("live", flags("Song (at Wembley)"))
+        self.assertIn("live", flags("Song", "Live at Leeds"))
+
+    def test_audio_version_allows_longer_official_video(self):
+        video = {
+            "title": "Song",
+            "artists": ["Artist"],
+            "duration_s": 260,
+            "video_type": "MUSIC_VIDEO_TYPE_OMV",
+        }
+        audio = {"title": "Song", "artists": ["Artist"], "duration_s": 200}
+        self.assertEqual(select_audio_version(video, [audio]), audio)
+        video["video_type"] = "MUSIC_VIDEO_TYPE_UGC"
+        self.assertIsNone(select_audio_version(video, [audio]))
 
     def test_featured_artist_variants_match_as_normalized_metadata(self):
         source = {

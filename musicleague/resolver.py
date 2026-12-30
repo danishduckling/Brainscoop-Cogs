@@ -15,7 +15,9 @@ from red_commons.logging import getLogger
 from .logic import (
     normalize_track_parts,
     parse_music_link,
+    select_audio_version,
     select_best_track_match,
+    split_video_title,
 )
 
 
@@ -26,6 +28,8 @@ GLOBAL_HTTP_CONCURRENCY = 4
 DIRECT_CACHE_TTL_S = None
 PARTIAL_CACHE_TTL_S = 24 * 60 * 60
 NEGATIVE_CACHE_TTL_S = 60 * 60
+# Bump when matching improves so earlier misses are retried immediately.
+CACHE_VERSION = 2
 USER_AGENT = (
     "BrainscoopMusicLeague/1.0 "
     "(https://github.com/danishduckling/Brainscoop-Cogs)"
@@ -53,6 +57,8 @@ def _duration_seconds(value):
         return int(round(value))
     parts = str(value).strip().split(":")
     try:
+        if len(parts) == 1:
+            return int(parts[0])
         if len(parts) == 2:
             return int(parts[0]) * 60 + int(parts[1])
         if len(parts) == 3:
@@ -191,7 +197,8 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
             return await self._oembed(source_id)
 
         def fetch():
-            return YTMusic().get_song(source_id)
+            # Unlike get_song, this returns every artist and the album.
+            return YTMusic().get_watch_playlist(source_id, limit=2)
 
         try:
             task = asyncio.get_running_loop().run_in_executor(None, fetch)
@@ -199,16 +206,23 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
         except Exception:
             LOGGER.warning("ytmusicapi metadata lookup failed for %s", source_id, exc_info=True)
             return await self._oembed(source_id)
-        details = payload.get("videoDetails") or {}
-        video_type = details.get("musicVideoType") or payload.get("videoType")
+        track = next(
+            (
+                item
+                for item in payload.get("tracks") or []
+                if item.get("videoId") == source_id
+            ),
+            {},
+        )
+        thumbnails = track.get("thumbnail") or []
         metadata = {
             "ytm_video_id": source_id,
-            "title": details.get("title"),
-            "artists": self._artists_from_song(payload, details),
-            "album": self._album_from_song(payload, details),
-            "duration_s": _duration_seconds(details.get("lengthSeconds")),
-            "artwork_url": self._thumbnail(payload),
-            "video_type": video_type,
+            "title": track.get("title"),
+            "artists": _artist_names(track.get("artists")),
+            "album": (track.get("album") or {}).get("name"),
+            "duration_s": _duration_seconds(track.get("length")),
+            "artwork_url": thumbnails[-1].get("url") if thumbnails else None,
+            "video_type": track.get("videoType"),
             "source": "ytmusicapi",
         }
         if metadata["title"] and metadata["artists"] and metadata["duration_s"] is not None:
@@ -236,26 +250,6 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
             "video_type": "UGC",
             "source": "youtube_oembed",
         }
-
-    def _artists_from_song(self, payload, details):
-        artists = _artist_names(payload.get("artists"))
-        if artists:
-            return artists
-        author = details.get("author")
-        return _artist_names([author.replace(" - Topic", "") if author else None])
-
-    @staticmethod
-    def _album_from_song(payload, details):
-        album = payload.get("album") or details.get("album")
-        if isinstance(album, dict):
-            return album.get("name")
-        return album
-
-    @staticmethod
-    def _thumbnail(payload):
-        details = payload.get("videoDetails") or {}
-        thumbnails = details.get("thumbnail", {}).get("thumbnails") or []
-        return thumbnails[-1].get("url") if thumbnails else None
 
     async def search(self, metadata):
         try:
@@ -302,6 +296,42 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
 class SpotifyCounterpartProvider:
     async def get(self, metadata):
         raise NotImplementedError
+
+
+class ListenBrainzSpotifyProvider(SpotifyCounterpartProvider):
+    """MetaBrainz's keyless artist/title to Spotify ID lookup."""
+
+    URL = "https://labs.api.listenbrainz.org/spotify-id-from-metadata/json"
+    MAX_CANDIDATES = 5
+
+    def __init__(self, http, spotify):
+        self.http = http
+        self.spotify = spotify
+
+    async def get(self, metadata):
+        artists = metadata.get("artists") or []
+        title = re.sub(r"\s*[\[(][^)\]]*[\])]", "", str(metadata.get("title") or "")).strip()
+        if not artists or not title:
+            return None
+        status, payload, _ = await self.http.json(
+            "GET",
+            self.URL,
+            params={"artist_name": artists[0], "track_name": title, "release_name": ""},
+        )
+        if status != 200 or not isinstance(payload, list):
+            return None
+        spotify_ids = [
+            spotify_id
+            for result in payload
+            for spotify_id in result.get("spotify_track_ids") or []
+        ]
+        for spotify_id in spotify_ids[: self.MAX_CANDIDATES]:
+            candidate = await self.spotify.get(spotify_id)
+            selected = select_best_track_match(metadata, [candidate]) if candidate else None
+            if selected:
+                candidate["confidence"] = selected[1]
+                return candidate
+        return None
 
 
 class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
@@ -427,6 +457,7 @@ class TrackResolver:
         self.http = None
         self.spotify = None
         self.youtube_music = None
+        self.listenbrainz = None
         self.musicbrainz = None
         self.deezer = None
 
@@ -436,6 +467,7 @@ class TrackResolver:
             self.http = PoliteHttpClient(self.session)
             self.spotify = SpotifyMetadataProvider(self.http)
             self.youtube_music = YouTubeMusicMetadataProvider(self.http)
+            self.listenbrainz = ListenBrainzSpotifyProvider(self.http, self.spotify)
             self.musicbrainz = MusicBrainzSpotifyProvider(self.http, self.spotify)
             self.deezer = DeezerISRCProvider(self.http)
 
@@ -525,26 +557,23 @@ class TrackResolver:
             identity = self._fallback_identity(parsed).identity
             return ResolvedTrack(identity, False)
         ytm_ids = [parsed["source_id"]]
-        if source.get("video_type") in {
-            "MUSIC_VIDEO_TYPE_OMV",
-            "MUSIC_VIDEO_TYPE_UGC",
-            "OMV",
-            "UGC",
+        if source.get("source") != "youtube_oembed" and source.get("video_type") not in {
+            "MUSIC_VIDEO_TYPE_ATV",
+            "ATV",
         }:
-            atv_candidates = await self.youtube_music.search(source)
-            atv_candidates = [
-                candidate
-                for candidate in atv_candidates
-                if candidate.get("video_type") == "MUSIC_VIDEO_TYPE_ATV"
-                or candidate.get("video_type") == "ATV"
-            ]
-            selected = select_best_track_match(source, atv_candidates)
-            if selected and selected[0].get("ytm_video_id") not in ytm_ids:
-                ytm_ids.insert(0, selected[0]["ytm_video_id"])
-                source["video_type"] = "MUSIC_VIDEO_TYPE_ATV"
-                source["album"] = source.get("album") or selected[0].get("album")
+            audio = await self._find_audio_version(source)
+            if audio:
+                if audio["ytm_video_id"] not in ytm_ids:
+                    ytm_ids.insert(0, audio["ytm_video_id"])
+                source.update(
+                    title=audio["title"],
+                    artists=audio["artists"],
+                    album=audio["album"],
+                    duration_s=audio["duration_s"],
+                    video_type="MUSIC_VIDEO_TYPE_ATV",
+                )
 
-        spotify_match = await self.musicbrainz.get(source)
+        spotify_match, provider = await self._find_spotify(source)
         if spotify_match:
             source.update(
                 {
@@ -558,7 +587,7 @@ class TrackResolver:
                     spotify_id=spotify_match.get("spotify_id"),
                     ytm_ids=ytm_ids,
                     direct_confidence=spotify_match.get("confidence"),
-                    resolved_via="ytmusic+musicbrainz",
+                    resolved_via="ytmusic+" + provider,
                 ),
                 True,
             )
@@ -572,6 +601,37 @@ class TrackResolver:
             ),
             False,
         )
+
+    async def _find_audio_version(self, source):
+        attempts = [source]
+        split = split_video_title(source.get("title"))
+        if split:
+            # Uploads by other channels usually name the artist in the title.
+            attempts.append(dict(source, artists=[split[0]], title=split[1]))
+        for attempt in attempts:
+            candidates = [
+                candidate
+                for candidate in await self.youtube_music.search(attempt)
+                if candidate.get("video_type") in {"MUSIC_VIDEO_TYPE_ATV", "ATV"}
+            ]
+            audio = select_audio_version(attempt, candidates)
+            if audio:
+                return audio
+        return None
+
+    async def _find_spotify(self, source):
+        for name, provider in (
+            ("listenbrainz", self.listenbrainz),
+            ("musicbrainz", self.musicbrainz),
+        ):
+            try:
+                match = await provider.get(source)
+            except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
+                LOGGER.warning("%s Spotify lookup failed", name, exc_info=True)
+                continue
+            if match:
+                return match, name
+        return None, None
 
     async def enrich_isrc(self, identity, cache=None):
         if identity.get("isrc"):
@@ -681,7 +741,9 @@ class TrackResolver:
         if not isinstance(entry, dict) or not isinstance(entry.get("identity"), dict):
             return None
         expires_at = entry.get("expires_at")
-        if expires_at is not None and expires_at <= time.time():
+        if expires_at is not None and (
+            expires_at <= time.time() or entry.get("version") != CACHE_VERSION
+        ):
             return None
         return entry["identity"]
 
@@ -696,7 +758,7 @@ class TrackResolver:
                 else NEGATIVE_CACHE_TTL_S
             )
             expires_at = time.time() + ttl
-        entry = {"identity": identity, "expires_at": expires_at}
+        entry = {"identity": identity, "expires_at": expires_at, "version": CACHE_VERSION}
         cache[source_key] = entry
         spotify_id = identity.get("spotify_id")
         if spotify_id:

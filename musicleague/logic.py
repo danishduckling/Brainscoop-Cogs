@@ -9,12 +9,14 @@ CATALOG_DURATION_TOLERANCE_S = 2
 VIDEO_DURATION_TOLERANCE_S = 5
 MATCH_MIN_SCORE = 0.85
 MATCH_MIN_MARGIN = 0.05
+# Official videos carry intros and outros, so their audio release can be much shorter.
+OFFICIAL_VIDEO_EXTRA_S = 90
 TITLE_WEIGHT = 0.5
 ARTIST_WEIGHT = 0.35
 ALBUM_WEIGHT = 0.15
 
 VERSION_PATTERNS = {
-    "live": r"\blive\b|\blive at\b|\bat [A-Za-z0-9 &.'-]+\b",
+    "live": r"\blive\b|[\[(]\s*at [^)\]]+[\])]|\s[-–—]\s*at\s[^-–—]+$",
     "acoustic": r"\bacoustic\b",
     "remix": r"\bremix(?:ed)?\b",
     "demo": r"\bdemo\b",
@@ -266,17 +268,28 @@ def normalize_comparison_text(value):
 
 
 def extract_version_flags(*values):
-    text = " ".join(str(value or "") for value in values)
     return {
         flag
         for flag, pattern in VERSION_PATTERNS.items()
-        if re.search(pattern, text, flags=re.IGNORECASE)
+        if any(re.search(pattern, str(value or ""), flags=re.IGNORECASE) for value in values)
     }
+
+
+def _album_version_flags(album):
+    flags = extract_version_flags(album)
+    # "A Night at the Opera" or "Live Through This" do not make a track a live recording.
+    if not re.search(
+        r"\blive (?:at|from|in|on)\b|[\[(]\s*live\b|[-–—:]\s*live\b|^live$",
+        str(album or ""),
+        flags=re.IGNORECASE,
+    ):
+        flags.discard("live")
+    return flags
 
 
 def normalize_track_parts(title, artists=None, album=None):
     raw_title = unicodedata.normalize("NFKC", str(title or "")).strip()
-    version_flags = extract_version_flags(raw_title, album)
+    version_flags = extract_version_flags(raw_title) | _album_version_flags(album)
     artist_values = []
     if isinstance(artists, str):
         artist_values = [artists]
@@ -411,6 +424,14 @@ def score_track_match(source, candidate, source_video_type=None, candidate_video
     return weighted_sum / available_weight
 
 
+def _same_recording_name(first, second):
+    first_parts = normalize_track_parts(first.get("title"), first.get("artists"))
+    second_parts = normalize_track_parts(second.get("title"), second.get("artists"))
+    return first_parts["base_title"] == second_parts["base_title"] and bool(
+        set(first_parts["normalized_artists"]) & set(second_parts["normalized_artists"])
+    )
+
+
 def select_best_track_match(source, candidates):
     scored = []
     for candidate in candidates:
@@ -420,10 +441,56 @@ def select_best_track_match(source, candidates):
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] < MATCH_MIN_SCORE:
         return None
-    runner_up = scored[1][0] if len(scored) > 1 else 0.0
+    # Single, album and remaster listings of one song are not competing answers.
+    runner_up = max(
+        (
+            score
+            for score, candidate in scored[1:]
+            if not _same_recording_name(scored[0][1], candidate)
+        ),
+        default=0.0,
+    )
     if scored[0][0] - runner_up < MATCH_MIN_MARGIN:
         return None
     return scored[0][1], scored[0][0]
+
+
+def split_video_title(title):
+    """Split an "Artist - Title" upload name, or return None."""
+    match = re.match(r"^\s*(.+?)\s+[-–—]\s+(.+?)\s*$", str(title or ""))
+    return (match.group(1), match.group(2)) if match else None
+
+
+def select_audio_version(source, candidates):
+    """Pick the catalog audio release behind a music video or user upload."""
+    duration = source.get("duration_s")
+    if duration is None:
+        return None
+    source_parts = normalize_track_parts(source.get("title"), source.get("artists"))
+    official = source.get("video_type") in {"MUSIC_VIDEO_TYPE_OMV", "OMV"}
+    max_shorter = OFFICIAL_VIDEO_EXTRA_S if official else VIDEO_DURATION_TOLERANCE_S
+    matches = []
+    for candidate in candidates:
+        if candidate.get("duration_s") is None:
+            continue
+        parts = normalize_track_parts(
+            candidate.get("title"), candidate.get("artists"), candidate.get("album")
+        )
+        difference = candidate["duration_s"] - duration
+        if (
+            parts["version_flags"] == source_parts["version_flags"]
+            and parts["base_title"] == source_parts["base_title"]
+            and set(parts["normalized_artists"]) & set(source_parts["normalized_artists"])
+            and -max_shorter <= difference <= VIDEO_DURATION_TOLERANCE_S
+        ):
+            matches.append(candidate)
+    # Search order reflects popularity; prefer it unless a length is nearly identical.
+    close = [
+        candidate
+        for candidate in matches
+        if abs(candidate["duration_s"] - duration) <= VIDEO_DURATION_TOLERANCE_S
+    ]
+    return (close or matches or [None])[0]
 
 
 def classify_duplicate_submission(identity, existing_identity):

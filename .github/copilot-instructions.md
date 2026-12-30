@@ -74,7 +74,19 @@ their sources. Preserve those credits and licenses when changing them.
 - Music League rounds start Sunday in the configured time zone (UTC by
   default): submissions run Sunday through Tuesday, voting Wednesday through
   Saturday. Ballots allow at most seven points, one to three per song, and no
-  self-votes. Round state is stored per guild in Red's `Config`.
+  self-votes. Round state is stored per guild in Red's `Config`. A round with no
+  submissions has no voting: `_publish_playlist` posts a notice (no role ping)
+  with the next submission opening time instead of a playlist.
+- When the previous round has winners, the submissions announcement is preceded
+  by a results message (pings winners only) with a persistent "Choose the theme"
+  button (`mlprompt:<completed week>`). The button and `/musicleague prompt` share
+  `_set_winner_prompt`; the first winner's theme disables the button. The
+  submissions message no longer mentions winners.
+- Resolver: YouTube→Spotify uses ListenBrainz labs `spotify-id-from-metadata`
+  (`release_name` must be sent, even empty), then MusicBrainz; candidates are
+  re-verified through the Spotify embed. Official (OMV) videos may run up to 90s
+  longer than the matched audio release. Bump `CACHE_VERSION` when matching
+  changes so cached partial results are retried.
 - Music League registers dynamic submission and voting items at cog load when
   supported and runs a 15-minute scheduler. Interactive playlists require
   discord.py 2.6.0+ Components V2 and dynamic item APIs; unavailable support
