@@ -142,9 +142,10 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         interaction.response.send_modal.assert_not_awaited()
         response = self.cog._respond_with_embed.await_args
         self.assertIn("Already submitted", response.args[1].title)
-        self.assertIn("My song", response.args[1].description)
-        self.assertNotIn("Another song", response.args[1].description)
-        self.assertIn("Listen on Spotify", response.args[1].description)
+        entry = response.args[1].fields[0].value
+        self.assertIn("My song", entry)
+        self.assertNotIn("Another song", entry)
+        self.assertIn("Listen on Spotify", entry)
         self.assertEqual(response.args[1].thumbnail.url, "https://example.com/album.png")
         self.assertTrue(response.kwargs["ephemeral"])
         change_button = response.kwargs["view"].children[0]
@@ -504,7 +505,18 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(file.filename, "music-league-banner.png")
                 banner_count += 1
                 file.close()
-        self.assertEqual(banner_count, len(ctx.send.await_args_list))
+        self.assertEqual(banner_count, 4)
+        private_preview_calls = [
+            call for call in ctx.send.await_args_list if not call.kwargs.get("files")
+        ]
+        self.assertEqual(len(private_preview_calls), len(ctx.send.await_args_list) - 4)
+        for call in private_preview_calls:
+            self.assertFalse(
+                any(
+                    isinstance(item, discord.ui.MediaGallery)
+                    for item in call.kwargs["view"].walk_children()
+                )
+            )
         playlist = "\n".join(texts)
         self.assertIn("<:Spotify:123> [Listen on Spotify]", playlist)
         self.assertIn("<:Youtube:456> [Listen on YouTube Music]", playlist)
@@ -524,6 +536,102 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         text = self.cog._submission_component_text(1, song, guild)
         self.assertIn("[Listen on Spotify]", text)
         self.assertIn("[Listen on YouTube Music]", text)
+
+    def test_playlist_player_url_prefers_discord_friendly_direct_match(self):
+        song = {
+            "spotify_url": "https://open.spotify.com/track/abc",
+            "spotify_link_kind": "direct",
+            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
+            "ytm_link_kind": "direct",
+        }
+        self.assertEqual(
+            self.cog._discord_player_url(song),
+            "https://open.spotify.com/track/abc",
+        )
+        song["spotify_url"] = None
+        self.assertEqual(
+            self.cog._discord_player_url(song),
+            "https://www.youtube.com/watch?v=video123",
+        )
+
+    async def test_playlist_listen_button_posts_private_discord_player(self):
+        song = {
+            "title": "Song",
+            "artist": "Artist",
+            "spotify_url": "https://open.spotify.com/track/abc",
+            "spotify_link_kind": "direct",
+        }
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-20", "voting", "UTC")
+        )
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.rounds = AsyncMock(
+            return_value={
+                "2026-12-20": {
+                    "generation": "123456abcdef",
+                    "submissions": [song],
+                }
+            }
+        )
+        interaction = MagicMock()
+        interaction.guild = MagicMock()
+        interaction.response.send_message = AsyncMock()
+        await self.cog._show_discord_player(
+            interaction, "2026-12-20", 1, generation="123456abcdef"
+        )
+        interaction.response.send_message.assert_awaited_once()
+        kwargs = interaction.response.send_message.await_args.kwargs
+        self.assertTrue(kwargs["ephemeral"])
+        self.assertIn("https://open.spotify.com/track/abc", kwargs["content"])
+
+    async def test_playlist_listen_button_rejects_stale_playlist(self):
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-20", "voting", "UTC")
+        )
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value.rounds = AsyncMock(
+            return_value={
+                "2026-12-20": {
+                    "generation": "newgeneration",
+                    "submissions": [{}],
+                }
+            }
+        )
+        self.cog._respond_with_embed = AsyncMock()
+        interaction = MagicMock()
+        interaction.guild = MagicMock()
+        await self.cog._show_discord_player(
+            interaction, "2026-12-20", 1, generation="oldgeneration"
+        )
+        self.assertIn("expired", self.cog._respond_with_embed.await_args.args[1].title)
+        self.assertTrue(self.cog._respond_with_embed.await_args.kwargs["ephemeral"])
+
+    async def test_testlink_diagnoses_without_persisting_cache(self):
+        identity = {
+            "title": "Song",
+            "spotify_url": "https://open.spotify.com/track/abc",
+            "ytm_url": "https://music.youtube.com/watch?v=video123",
+            "confidence": 0.87,
+            "resolved_via": "ytmusic+listenbrainz",
+        }
+        self.cog._lookup_track = AsyncMock(return_value=(identity, None))
+        self.cog._send_embed = AsyncMock()
+        ctx = MagicMock()
+        ctx.guild = MagicMock()
+        ctx.interaction = MagicMock()
+        ctx.defer = AsyncMock()
+        await self.cog.test_link(ctx, "https://youtu.be/video123")
+        lookup = self.cog._lookup_track.await_args
+        self.assertEqual(lookup.kwargs["cache"], {})
+        self.assertTrue(lookup.kwargs["force"])
+        call = self.cog._send_embed.await_args
+        self.assertIn("87.0%", call.args[2])
+        self.assertIn("Cross-platform match: **Yes**", call.args[2])
+        self.assertTrue(call.kwargs["ephemeral"])
+        self.assertEqual(
+            call.kwargs["files"][0].filename,
+            "musicleague-link-diagnostics.json",
+        )
 
     async def test_own_song_warning_has_one_heading_in_live_and_preview(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
@@ -640,9 +748,9 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             guild, 7, "✅ Song added", "Saved.", self.module.EMBED_SUCCESS
         )
 
-        self.assertIn("### Here's your playlist entry", embed.description)
-        self.assertIn("[Listen on Spotify]", embed.description)
-        self.assertIn("[Listen on YouTube Music]", embed.description)
+        self.assertEqual(embed.fields[0].name, "Here's your playlist entry")
+        self.assertIn("[Listen on Spotify]", embed.fields[0].value)
+        self.assertIn("[Listen on YouTube Music]", embed.fields[0].value)
         self.assertEqual(embed.thumbnail.url, song["artwork_url"])
         change_button = view.children[0]
         self.assertEqual(change_button.label, "Change submission")
@@ -667,6 +775,23 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(thumbnails), 1)
         self.assertEqual(thumbnails[0].media.url, song["artwork_url"])
+        sections = [
+            item
+            for item in destination.send.await_args.kwargs["view"].walk_children()
+            if isinstance(item, discord.ui.Section)
+        ]
+        self.assertTrue(
+            any(
+                section.accessory is not None
+                and "Here's your playlist entry"
+                in "\n".join(
+                    child.content
+                    for child in section.children
+                    if isinstance(child, discord.ui.TextDisplay)
+                )
+                for section in sections
+            )
+        )
 
         interaction = MagicMock()
         interaction.guild = guild
@@ -1073,5 +1198,9 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             button = self.module.PlaylistVoteButton(week_start, 1, expected)
             match = button.template.fullmatch(button.item.custom_id)
             restored = await self.module.PlaylistVoteButton.from_custom_id(None, None, match)
+            self.assertEqual(restored.generation, expected)
+            button = self.module.PlaylistListenButton(week_start, 1, expected)
+            match = button.template.fullmatch(button.item.custom_id)
+            restored = await self.module.PlaylistListenButton.from_custom_id(None, None, match)
             self.assertEqual(restored.generation, expected)
 
