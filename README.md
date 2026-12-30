@@ -100,9 +100,10 @@ button to privately view their entry and change it. Playlist entries retain thei
 artwork thumbnails where available. Longer player-facing messages use clear section headings to make the
 next step easy to spot. Playlist service links use the server's custom
 `Spotify` and `Youtube` emoji when available; the link labels remain readable
-without them. `/musicleague preview` includes branded samples for public
-messages and private submission confirmations, including the playlist-style
-entry and disabled change button.
+without them. Playlist entries can use **Listen on Discord** to open a private
+Spotify or YouTube player without posting a link to the channel.
+`/musicleague preview` reuses the live playlist and submission renderers for
+accurate samples. Public samples include the banner; private samples do not.
 
 Music League graphics by `@ThatMadisyn` on Discord.
 
@@ -149,6 +150,10 @@ artist. Admins can inspect or repair entries with `/musicleague identity`,
 `/musicleague forceresolve`, `/musicleague manuallinks`, and
 `/musicleague forceaccept`. Players can add a verified missing Spotify link
 with `/musicleague upgradelink spotify_url:<url>`.
+Admins can run `/musicleague testlink url:<url>` to diagnose an arbitrary link.
+The private result includes the parser output, match confidence, resolver path,
+cross-platform outcome, and a full JSON data dump without changing cache or game
+data.
 Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
 Members of that role may also run `/musicleague forceresolve`,
 `/musicleague forceprompt`, and `/musicleague triggerphase`; it grants no
@@ -176,6 +181,7 @@ with Manage Server. **Game Master** means a member of the role configured with
 | --- | --- | --- |
 | `/musicleague` | Everyone | Show the current week, phase, theme status, and schedule time zone. |
 | `/musicleague preview` | Admin | Post a public gallery demonstrating the messages and controls the cog can generate. |
+| `/musicleague testlink url:<url>` | Admin | Resolve and diagnose a song link without changing cache or round data. |
 | `/musicleague timezone timezone_name:<IANA zone>` | Admin | Set the time zone used for Sunday/Wednesday phase changes. |
 | `/musicleague duplicatescope scope:<round\|league>` | Admin | Choose whether duplicate detection checks only this round or all league history. |
 | `/musicleague sameworkpolicy policy:<block\|warn\|off>` | Admin | Choose how to handle live, acoustic, remix, or other same-work versions. |
@@ -289,11 +295,13 @@ does not pause or cancel any ban deadline already announced by a warning.
   cannot vote for themselves or submit a track that has already been used.
 - Uses gold-accented Discord Components V2 layouts when available, with standard
   embeds as a compatibility fallback.
-- Includes the Music League banner in submission announcements and on the
-  first playlist page.
+- Includes the Music League banner in public static messages and playlist
+  pages, but not in private ephemeral responses.
 - Sends successful submitters a private preview of their playlist entry, with
-  artwork, available service links, and a prefilled **Change submission**
-  button.
+  artwork aligned with the song entry, available service links, and a prefilled
+  **Change submission** button.
+- Lets playlist viewers listen privately in Discord through a Spotify or
+  YouTube URL unfurl.
 - Lets admins preview public and private message designs with
   `/musicleague preview`.
 - Announces the previous round's results before the next round opens. Only
