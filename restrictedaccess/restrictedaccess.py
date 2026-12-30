@@ -1,4 +1,5 @@
 import asyncio
+import copy
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
@@ -7,6 +8,7 @@ import uuid
 
 import discord
 from discord.ext import tasks
+from discord.ext.commands.view import StringView
 from red_commons.logging import getLogger
 from redbot.core import Config, commands
 
@@ -16,6 +18,112 @@ LOGGER = getLogger("red.brainscoop-cogs.restrictedaccess")
 THREE_MONTHS = 3
 NOTICE_PERIOD = timedelta(days=7)
 BAN_RETRY_PERIOD = timedelta(hours=1)
+
+
+class RestrictedChannelNotConfigured(ValueError):
+    pass
+
+
+class RestrictedChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self, cog, guild_id, user_id):
+        super().__init__(
+            placeholder="Choose a restricted channel", channel_types=[discord.ChannelType.text]
+        )
+        self.cog = cog
+        self.guild_id = guild_id
+        self.user_id = user_id
+        self.lock = asyncio.Lock()
+        self.used = False
+
+    async def callback(self, interaction):
+        if (
+            interaction.guild is None
+            or interaction.guild.id != self.guild_id
+            or interaction.user.id != self.user_id
+        ):
+            await interaction.response.send_message(
+                "Only the moderator who opened this control can use it.", ephemeral=True
+            )
+            return
+        async with self.lock:
+            if self.used:
+                await interaction.response.send_message(
+                    "This channel selector has already been used.", ephemeral=True
+                )
+                return
+            command = self.cog.set_restricted_channel
+            message = copy.copy(interaction.message)
+            message.author = interaction.user
+            ctx = commands.Context(
+                message=message,
+                bot=self.cog.bot,
+                view=StringView(""),
+                prefix="/",
+                command=command,
+                invoked_with=command.name,
+                interaction=interaction,
+            )
+            try:
+                allowed = all(
+                    item.is_enabled(ctx.guild) if hasattr(item, "is_enabled") else item.enabled
+                    for item in (command, *command.parents)
+                ) and await command.can_run(ctx, check_all_parents=True)
+            except (commands.CheckFailure, commands.DisabledCommand):
+                allowed = False
+            if not allowed:
+                await interaction.response.send_message(
+                    "You need permission to configure the restricted channel.", ephemeral=True
+                )
+                return
+            if await self.cog.config.guild(interaction.guild).restricted_channel_id():
+                await interaction.response.send_message(
+                    "A restricted channel is already configured. No changes were made.",
+                    ephemeral=True,
+                )
+                return
+            channel = interaction.guild.get_channel(self.values[0].id)
+            if not isinstance(channel, discord.TextChannel):
+                await interaction.response.send_message(
+                    "That text channel is no longer available.", ephemeral=True
+                )
+                return
+            self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await ctx.invoke(command, channel=channel)
+
+
+class ConfigureRestrictedChannelButton(discord.ui.Button):
+    def __init__(self, cog, guild_id, user_id):
+        super().__init__(label="Configure restricted channel", style=discord.ButtonStyle.primary)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.user_id = user_id
+
+    async def callback(self, interaction):
+        if (
+            interaction.guild is None
+            or interaction.guild.id != self.guild_id
+            or interaction.user.id != self.user_id
+        ):
+            await interaction.response.send_message(
+                "Only the moderator who opened this control can use it.", ephemeral=True
+            )
+            return
+        view = discord.ui.View(timeout=600)
+        view.add_item(RestrictedChannelSelect(self.cog, self.guild_id, self.user_id))
+        await interaction.response.send_message(
+            "Choose a text channel for restricted access. This posts and pins instructions there.",
+            view=view,
+            ephemeral=True,
+        )
+
+
+def _restricted_channel_error_view(cog, interaction, error):
+    if not isinstance(error, RestrictedChannelNotConfigured):
+        return None
+    view = discord.ui.View(timeout=600)
+    view.add_item(ConfigureRestrictedChannelButton(cog, interaction.guild.id, interaction.user.id))
+    return view
 
 
 def _welcome_embed():
@@ -673,6 +781,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                     f"Couldn't deliver the denial: {error}. The request remains "
                     "pending; correct the issue and try again.",
                     ephemeral=True,
+                    view=_restricted_channel_error_view(self, interaction, error),
                 )
                 return
 
@@ -749,7 +858,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
     async def _get_restricted_channel(self, guild, guild_config):
         channel_id = await guild_config.restricted_channel_id()
         if not channel_id:
-            raise ValueError(
+            raise RestrictedChannelNotConfigured(
                 "the restricted channel is not configured in this server; "
                 "set it with /restricted channel"
             )
@@ -911,6 +1020,7 @@ class RestrictedAccess(commands.Cog, name="restricted"):
                 await interaction.followup.send(
                     f"Couldn't deliver the follow-up: {error}. The request remains pending.",
                     ephemeral=True,
+                    view=_restricted_channel_error_view(self, interaction, error),
                 )
                 return
             async with guild_config.requests() as requests:

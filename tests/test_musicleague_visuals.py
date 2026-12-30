@@ -10,8 +10,20 @@ try:
     import discord
     import pytz
     import aiohttp
+    from discord.ext import commands as discord_commands
 except ImportError:
     discord = None
+
+
+if discord is not None:
+    class RedLikeCommand(discord_commands.Command):
+        async def can_run(self, ctx, *, check_all_parents=False):
+            if not check_all_parents:
+                raise AssertionError("Parent permission checks are required")
+            return await super().can_run(ctx)
+
+        def is_enabled(self, guild):
+            return self.enabled
 
 
 def _load_cog():
@@ -37,6 +49,8 @@ def _load_cog():
     commands.guild_only = decorator
     commands.admin_or_permissions = decorator
     commands.check = decorator
+    commands.CheckFailure = discord_commands.CheckFailure
+    commands.DisabledCommand = discord_commands.DisabledCommand
     core = types.ModuleType("redbot.core")
     core.commands = commands
     core.Config = object
@@ -101,13 +115,24 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_submit_button_checks_current_round_before_opening_modal(self):
         interaction = MagicMock()
+        interaction.guild.id = 42
+        interaction.guild.emojis = []
         interaction.user.id = 1
         interaction.client.get_cog.return_value = self.cog
         interaction.response.send_modal = AsyncMock()
         self.cog._respond_with_embed = AsyncMock()
         self.cog.config = MagicMock()
         self.cog.config.guild.return_value.rounds = AsyncMock(
-            return_value={"2026-12-20": {"submissions": [{"user_id": 1}]}}
+            return_value={"2026-12-20": {"submissions": [
+                {"user_id": 2, "title": "Another song"},
+                {
+                    "user_id": 1,
+                    "title": "My song",
+                    "artist": "Artist",
+                    "url": "https://open.spotify.com/track/abc",
+                    "artwork_url": "https://example.com/album.png",
+                },
+            ]}}
         )
         self.cog._get_weekly_state = AsyncMock(
             return_value=("2026-12-20", "submissions", "UTC")
@@ -115,10 +140,21 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         button = self.module.SubmitSongButton()
         await button.callback(interaction)
         interaction.response.send_modal.assert_not_awaited()
-        self.assertIn("Already submitted", self.cog._respond_with_embed.await_args.args[1].title)
-        self.assertTrue(self.cog._respond_with_embed.await_args.kwargs["ephemeral"])
+        response = self.cog._respond_with_embed.await_args
+        self.assertIn("Already submitted", response.args[1].title)
+        self.assertIn("My song", response.args[1].description)
+        self.assertNotIn("Another song", response.args[1].description)
+        self.assertIn("Listen on Spotify", response.args[1].description)
+        self.assertEqual(response.args[1].thumbnail.url, "https://example.com/album.png")
+        self.assertTrue(response.kwargs["ephemeral"])
+        change_button = response.kwargs["view"].children[0]
+        self.assertIsInstance(change_button, self.module.ChangeSubmissionButton)
+        await change_button.callback(interaction)
+        self.assertEqual(interaction.response.send_modal.await_args.args[0].url_input.default,
+                         "https://open.spotify.com/track/abc")
+        interaction.response.send_modal.reset_mock()
 
-        interaction.user.id = 2
+        interaction.user.id = 3
         await button.callback(interaction)
         interaction.response.send_modal.assert_awaited_once()
 
@@ -828,9 +864,85 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
     async def test_restart_requires_confirmation(self):
         self.cog.config = MagicMock()
         self.cog._send_embed = AsyncMock()
-        await self.cog.restart(MagicMock(), confirm=False)
+        ctx = MagicMock()
+        await self.cog.restart(ctx, confirm=False)
         self.cog.config.guild.assert_not_called()
         self.assertIn("permanently clears", self.cog._send_embed.await_args.args[2])
+        self.assertIsInstance(
+            self.cog._send_embed.await_args.kwargs["view"].children[0],
+            self.module.AdminActionButton,
+        )
+
+    async def test_admin_action_rechecks_permissions_and_is_single_use(self):
+        guild = MagicMock(id=42)
+        original_user = MagicMock(id=7)
+        current_user = MagicMock(id=7, authorized=False)
+        message = MagicMock()
+        message.guild = guild
+        message.author = original_user
+        bot = MagicMock()
+        bot.can_run = AsyncMock(return_value=True)
+        calls = []
+
+        async def restart(ctx, confirm=False):
+            calls.append((ctx.author, ctx.interaction, confirm))
+
+        command = RedLikeCommand(restart, name="restart")
+        command.add_check(lambda ctx: ctx.author.authorized)
+        ctx = discord_commands.Context(
+            message=message,
+            bot=bot,
+            view=discord_commands.view.StringView(""),
+            command=command,
+        )
+        self.cog.restart = command
+        self.cog._respond_with_embed = AsyncMock()
+        button = self.module.AdminActionButton(self.cog, ctx, action="restart")
+        interaction = MagicMock(guild=guild, user=current_user)
+
+        await button.callback(interaction)
+        self.assertEqual(calls, [])
+        self.assertIn("Permission required", self.cog._respond_with_embed.await_args.args[1].title)
+
+        current_user.authorized = True
+        interaction.user = MagicMock(id=8, authorized=True)
+        await button.callback(interaction)
+        self.assertEqual(calls, [])
+        interaction.user = current_user
+        command.enabled = False
+        await button.callback(interaction)
+        self.assertEqual(calls, [])
+        command.enabled = True
+        await button.callback(interaction)
+        self.assertEqual(calls, [(current_user, interaction, True)])
+        await button.callback(interaction)
+        self.assertEqual(len(calls), 1)
+
+    async def test_voting_action_rechecks_command_and_defers(self):
+        guild = MagicMock(id=42)
+        user = MagicMock(id=7)
+        message = MagicMock(guild=guild, author=user)
+        bot = MagicMock(can_run=AsyncMock(return_value=True))
+        calls = []
+
+        async def trigger(ctx, phase):
+            calls.append((ctx.interaction, phase))
+
+        command = RedLikeCommand(trigger, name="triggerphase")
+        ctx = discord_commands.Context(
+            message=message,
+            bot=bot,
+            view=discord_commands.view.StringView(""),
+            command=command,
+        )
+        self.cog.trigger_phase = command
+        interaction = MagicMock(guild=guild, user=user)
+        interaction.response.is_done.return_value = False
+        interaction.response.defer = AsyncMock()
+        button = self.module.AdminActionButton(self.cog, ctx, action="voting")
+        await button.callback(interaction)
+        interaction.response.defer.assert_awaited_once()
+        self.assertEqual(calls, [(interaction, "voting")])
 
     async def test_submission_in_flight_does_not_restore_restarted_round(self):
         week_start = "2026-12-20"

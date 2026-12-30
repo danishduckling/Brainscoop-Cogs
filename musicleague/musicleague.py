@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import os
 import uuid
@@ -466,14 +467,20 @@ if hasattr(discord.ui, "DynamicItem"):
             rounds = await cog.config.guild(interaction.guild).rounds()
             submissions = rounds.get(week_start, {}).get("submissions", [])
             if any(song.get("user_id") == interaction.user.id for song in submissions):
-                await cog._respond_with_embed(
-                    interaction,
+                embed, view = cog._submission_preview(
+                    interaction.guild,
+                    interaction.user.id,
                     _music_league_embed(
                         "Already submitted",
-                        "You've already submitted a song this round. "
-                        "To replace it, use `/musicleague submit`.",
+                        "You've already submitted a song this round.",
                         EMBED_WARNING,
                     ),
+                    submissions,
+                )
+                await cog._respond_with_embed(
+                    interaction,
+                    embed,
+                    view=view,
                     ephemeral=True,
                 )
                 return
@@ -596,6 +603,90 @@ class ChangeSubmissionButton(discord.ui.Button):
                 default_url=song.get("original_url") or song.get("url"),
             )
         )
+
+
+class AdminActionButton(discord.ui.Button):
+    def __init__(self, cog, ctx, *, action):
+        labels = {"restart": "Confirm restart", "voting": "Open voting"}
+        super().__init__(
+            label=labels[action],
+            style=(
+                discord.ButtonStyle.danger
+                if action == "restart"
+                else discord.ButtonStyle.primary
+            ),
+        )
+        self.cog = cog
+        self.ctx = ctx
+        self.guild_id = ctx.guild.id
+        self.user_id = ctx.author.id
+        self.action = action
+        self.used = False
+        self.lock = asyncio.Lock()
+
+    async def callback(self, interaction):
+        if (
+            interaction.guild is None
+            or interaction.guild.id != self.guild_id
+            or interaction.user.id != self.user_id
+        ):
+            await self.cog._respond_with_embed(
+                interaction,
+                _music_league_embed(
+                    "🔒 Not your control",
+                    "Only the person who requested this action can use this button.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
+            )
+            return
+        async with self.lock:
+            if self.used:
+                await self.cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed(
+                        "Action already used", "This button has already been used.", EMBED_WARNING
+                    ),
+                    ephemeral=True,
+                )
+                return
+            command = self.cog.restart if self.action == "restart" else self.cog.trigger_phase
+            # Component interactions cannot be passed to Context.from_interaction.
+            message = copy.copy(self.ctx.message)
+            message.author = interaction.user
+            ctx = type(self.ctx)(
+                message=message,
+                bot=self.ctx.bot,
+                view=self.ctx.view,
+                prefix=self.ctx.prefix,
+                command=command,
+                invoked_with=command.name,
+                interaction=interaction,
+            )
+            try:
+                allowed = all(
+                    item.is_enabled(ctx.guild) if hasattr(item, "is_enabled") else item.enabled
+                    for item in (command, *command.parents)
+                ) and await command.can_run(ctx, check_all_parents=True)
+            except (commands.CheckFailure, commands.DisabledCommand):
+                allowed = False
+            if not allowed:
+                await self.cog._respond_with_embed(
+                    interaction,
+                    _music_league_embed(
+                        "Permission required",
+                        "You no longer have permission to perform this action.",
+                        EMBED_WARNING,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            self.used = True
+        if self.action == "restart":
+            await ctx.invoke(command, confirm=True)
+        else:
+            await ctx.defer(ephemeral=True)
+            await ctx.invoke(command, phase="voting")
 
 
 class ChooseThemeModal(discord.ui.Modal):
@@ -1088,6 +1179,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
             return embed, None
         rounds = await self.config.guild(guild).rounds()
         submissions = rounds.get(week_start, {}).get("submissions", [])
+        return self._submission_preview(guild, user_id, embed, submissions)
+
+    def _submission_preview(self, guild, user_id, embed, submissions):
         for number, song in enumerate(submissions, start=1):
             if song.get("user_id") != user_id:
                 continue
@@ -2918,14 +3012,23 @@ class MusicLeague(commands.Cog, name="musicleague"):
     async def restart(self, ctx, confirm: bool = False):
         """Admin: Clear game history and reopen submissions."""
         if not confirm:
+            view = None
+            if ctx.interaction is not None:
+                view = discord.ui.View(timeout=600)
+                view.add_item(AdminActionButton(self, ctx, action="restart"))
             await self._send_embed(
                 ctx,
                 "⚠️ Confirm restart",
                 "This permanently clears all Music League rounds, submissions, votes, "
-                "themes and cached track identities for this server. Run "
-                "`/musicleague restart confirm:True` to continue. Settings are kept.",
+                "themes and cached track identities for this server. Settings are kept. "
+                + (
+                    "Use the button below to continue."
+                    if view
+                    else "Run `/musicleague restart confirm:True` to continue."
+                ),
                 colour=EMBED_WARNING,
                 ephemeral=True,
+                view=view,
             )
             return
 
@@ -2958,12 +3061,17 @@ class MusicLeague(commands.Cog, name="musicleague"):
             "Game history has been cleared and submissions are open. Server settings "
             "were kept. Old playlist vote buttons have expired."
         )
+        view = None
         if scheduled_phase == "voting":
             response += (
                 " Submissions will remain open this week until an admin or Game Master "
-                "uses "
-                "`/musicleague triggerphase voting`."
+                "opens voting."
             )
+            if ctx.interaction is not None:
+                view = discord.ui.View(timeout=600)
+                view.add_item(AdminActionButton(self, ctx, action="voting"))
+            else:
+                response += " Use `/musicleague triggerphase voting` to open it."
         if not announced:
             response += (
                 " The new phase could not be announced; check the configured "
@@ -2975,6 +3083,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             response,
             colour=EMBED_SUCCESS if announced else EMBED_WARNING,
             ephemeral=True,
+            view=view,
         )
 
     @musicleague.command(name="triggerphase")

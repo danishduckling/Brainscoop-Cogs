@@ -9,8 +9,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     import discord
+    from discord.ext import commands as discord_commands
 except ImportError:
     discord = None
+
+
+if discord is not None:
+    class RedLikeCommand(discord_commands.Command):
+        async def can_run(self, ctx, *, check_all_parents=False):
+            if not check_all_parents:
+                raise AssertionError("Parent permission checks are required")
+            return await super().can_run(ctx)
+
+        def is_enabled(self, guild):
+            return self.enabled
 
 
 def _load_cog():
@@ -34,6 +46,9 @@ def _load_cog():
     commands.hybrid_group = group
     commands.guild_only = decorator
     commands.admin_or_permissions = decorator
+    commands.Context = discord_commands.Context
+    commands.CheckFailure = discord_commands.CheckFailure
+    commands.DisabledCommand = discord_commands.DisabledCommand
     core = types.ModuleType("redbot.core")
     core.commands = commands
     core.Config = object
@@ -168,6 +183,69 @@ class DenialWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.request["review_message_id"] = 50
         self.channel.fetch_message = AsyncMock(return_value=self.review_message)
         self.channel.send = AsyncMock(return_value=types.SimpleNamespace(id=51))
+
+    async def test_missing_channel_errors_offer_configuration(self):
+        self.guild_config.restricted_channel_id.return_value = None
+        with self.assertLogs("red.brainscoop-cogs.restrictedaccess", level="WARNING"):
+            await self.cog._finish_review(
+                self.interaction,
+                self.request_id,
+                approve=False,
+                denial_reason="Not approved",
+                review_message=self.review_message,
+            )
+        response = self.interaction.followup.send.await_args
+        self.assertTrue(response.kwargs["ephemeral"])
+        button = response.kwargs["view"].children[0]
+        self.assertIsInstance(button, self.module.ConfigureRestrictedChannelButton)
+        self.assertEqual(self.request["status"], "pending")
+        await button.callback(self.interaction)
+        selector = self.interaction.response.send_message.await_args.kwargs["view"].children[0]
+        self.assertIsInstance(selector, self.module.RestrictedChannelSelect)
+
+        with self.assertLogs("red.brainscoop-cogs.restrictedaccess", level="WARNING"):
+            await self.cog._submit_followup(
+                self.interaction, self.request_id, "A question", self.review_message
+            )
+        self.assertIsInstance(
+            self.interaction.followup.send.await_args.kwargs["view"].children[0],
+            self.module.ConfigureRestrictedChannelButton,
+        )
+
+    async def test_channel_selector_checks_permission_and_does_not_replace_configuration(self):
+        self.guild_config.restricted_channel_id.return_value = None
+        self.cog.bot = MagicMock(can_run=AsyncMock(return_value=True))
+        self.moderator.authorized = False
+        calls = []
+
+        async def set_channel(ctx, channel):
+            calls.append((ctx.author, ctx.interaction, channel))
+
+        command = RedLikeCommand(set_channel, name="channel")
+        command.add_check(lambda ctx: ctx.author.authorized)
+        self.cog.set_restricted_channel = command
+        selector = self.module.RestrictedChannelSelect(self.cog, self.guild.id, self.moderator.id)
+        selector._values = [types.SimpleNamespace(id=self.channel.id)]
+
+        await selector.callback(self.interaction)
+        self.assertEqual(calls, [])
+        self.assertIn("permission", self.interaction.response.send_message.await_args.args[0])
+
+        self.moderator.authorized = True
+        self.interaction.user = MagicMock(id=99, authorized=True)
+        await selector.callback(self.interaction)
+        self.assertEqual(calls, [])
+        self.interaction.user = self.moderator
+        self.guild_config.restricted_channel_id.return_value = 55
+        await selector.callback(self.interaction)
+        self.assertEqual(calls, [])
+        self.assertIn("already configured", self.interaction.response.send_message.await_args.args[0])
+
+        self.guild_config.restricted_channel_id.return_value = None
+        await selector.callback(self.interaction)
+        self.assertEqual(calls, [(self.moderator, self.interaction, self.channel)])
+        await selector.callback(self.interaction)
+        self.assertEqual(len(calls), 1)
 
     async def test_existing_review_card_prevents_duplicate_request(self):
         self.setup_request_submission()
