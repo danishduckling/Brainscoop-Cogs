@@ -2,6 +2,7 @@ import unittest
 from datetime import date
 
 from musicleague.logic import (
+    MATCH_MIN_SCORE,
     cast_vote,
     classify_duplicate_submission,
     extract_version_flags,
@@ -390,7 +391,49 @@ class TrackResolverLogicTests(unittest.TestCase):
         duplicates = [dict(exact), dict(exact, video_id="other")]
         self.assertEqual(select_best_track_match(source, duplicates)[0]["video_id"], "exact")
         ambiguous = [dict(exact), dict(exact, title="Midnight Songs", video_id="other")]
-        self.assertIsNone(select_best_track_match(source, ambiguous))
+        self.assertEqual(select_best_track_match(source, ambiguous), (exact, 1.0))
+
+    def test_fuzzy_match_still_requires_runner_up_margin(self):
+        source = {
+            "title": "Midnight Song",
+            "artists": ["Artist"],
+            "album": "Album",
+            "duration_s": 200,
+        }
+        fuzzy = dict(source, title="Midnight Songs", video_id="close")
+        nearby = dict(source, title="Midnight Son", video_id="nearby")
+        self.assertLess(score_track_match(source, fuzzy), 1.0)
+        self.assertIsNone(select_best_track_match(source, [fuzzy, nearby]))
+
+    def test_duplicate_catalog_entries_do_not_hide_exact_soundtrack_match(self):
+        source = {
+            "title": 'I2I (From "A Whole New Sound")',
+            "artists": ["Magnolia Park", "Disney"],
+            "album": "I2I (From \"A Whole New Sound\")",
+            "duration_s": 181,
+        }
+        alternate_listing = {
+            "spotify_id": "alternate",
+            "title": "I2I",
+            "artists": ["Magnolia Park", "Disney"],
+            "album": "A Whole New Sound",
+            "duration_s": 181,
+        }
+        exact_listing = {
+            "spotify_id": "3hU1uChF4R0VygUNjcYOJb",
+            "title": 'I2I - From "A Whole New Sound"',
+            "artists": ["Magnolia Park", "Disney"],
+            "album": 'I2I (From "A Whole New Sound")',
+            "duration_s": 181,
+        }
+        self.assertGreaterEqual(
+            score_track_match(source, alternate_listing),
+            MATCH_MIN_SCORE,
+        )
+        self.assertEqual(
+            select_best_track_match(source, [alternate_listing, exact_listing]),
+            (exact_listing, 1.0),
+        )
 
     def test_album_names_containing_at_are_not_live(self):
         def flags(title, album=None):

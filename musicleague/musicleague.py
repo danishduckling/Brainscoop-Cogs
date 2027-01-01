@@ -2785,7 +2785,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="manuallinks")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def set_manual_links(
         self,
         ctx,
@@ -2793,7 +2793,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         spotify_url: Optional[str] = None,
         youtube_music_url: Optional[str] = None,
     ):
-        """Admin: Manually set direct Spotify and/or YouTube Music links."""
+        """Admin/Game Master: Manually set direct Spotify and/or YouTube links."""
         updates = {}
         if spotify_url:
             parsed = parse_music_link(spotify_url)
@@ -2873,6 +2873,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
             identity.update(updates)
             identity.update(
                 confidence=1.0,
+                source_confidence=1.0,
+                cross_platform_confidence=(
+                    1.0
+                    if identity.get("spotify_id")
+                    and identity.get("ytm_video_ids")
+                    else None
+                ),
                 resolved_via="manual",
                 resolved_at=datetime.now().timestamp(),
             )
@@ -2891,9 +2898,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="forceaccept")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def force_accept(self, ctx, member: discord.Member, url: str):
-        """Admin: Accept a submission despite duplicate detection."""
+        """Admin/Game Master: Accept a submission despite duplicate detection."""
         title, description, colour = await self._process_submission(
             ctx.guild, member.id, url, force=True
         )
@@ -3027,7 +3034,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
             (
                 f"Members with {role.mention} can use `/musicleague forceresolve`, "
                 "`/musicleague forceprompt`, `/musicleague triggerphase`, and "
-                "`/musicleague testlink`."
+                "`/musicleague testlink`, `/musicleague manuallinks`, and "
+                "`/musicleague forceaccept`."
             ),
             colour=EMBED_SUCCESS,
             ephemeral=True,

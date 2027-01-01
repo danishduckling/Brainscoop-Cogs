@@ -155,8 +155,8 @@ match confidence and includes the resolver path, parser output, per-candidate
 match scores, and a full JSON data dump without changing cache or game data.
 Admins can assign a Game Master role with `/musicleague gamemaster role:<role>`.
 Members of that role may also run `/musicleague forceresolve`,
-`/musicleague forceprompt`, `/musicleague triggerphase`, and
-`/musicleague testlink`; it grants no
+`/musicleague forceprompt`, `/musicleague triggerphase`, `/musicleague testlink`,
+`/musicleague manuallinks`, and `/musicleague forceaccept`; it grants no
 other Music League permissions. Omit `role` to clear the setting.
 
 For testing, a bot admin or server administrator can run
@@ -187,8 +187,8 @@ with Manage Server. **Game Master** means a member of the role configured with
 | `/musicleague sameworkpolicy policy:<block\|warn\|off>` | Admin | Choose how to handle live, acoustic, remix, or other same-work versions. |
 | `/musicleague identity member:<member>` | Admin | Inspect the stored resolver identity for the member's current submission. |
 | `/musicleague forceresolve member:<member>` | Admin or Game Master | Ignore the cached identity and resolve the member's current submission again. |
-| `/musicleague manuallinks member:<member> [spotify_url] [youtube_music_url]` | Admin | Set verified direct service links for a resolved submission. |
-| `/musicleague forceaccept member:<member> url:<url>` | Admin | Submit or replace a member's song while bypassing duplicate blocking. |
+| `/musicleague manuallinks member:<member> [spotify_url] [youtube_music_url]` | Admin or Game Master | Set verified direct service links for a resolved submission. |
+| `/musicleague forceaccept member:<member> url:<url>` | Admin or Game Master | Submit or replace a member's song while bypassing duplicate blocking. |
 | `/musicleague channel channel:<channel>` | Admin | Set the public channel for phase, results, and playlist announcements. |
 | `/musicleague notifyrole role role:<role>` | Admin | Set the role mentioned when submissions or voting open. |
 | `/musicleague notifyrole remove` | Admin | Clear the announcement notification role. |

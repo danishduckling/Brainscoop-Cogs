@@ -429,8 +429,39 @@ def score_track_match(source, candidate, source_video_type=None, candidate_video
 def _same_recording_name(first, second):
     first_parts = normalize_track_parts(first.get("title"), first.get("artists"))
     second_parts = normalize_track_parts(second.get("title"), second.get("artists"))
-    return first_parts["base_title"] == second_parts["base_title"] and bool(
+    shared_artist = bool(
         set(first_parts["normalized_artists"]) & set(second_parts["normalized_artists"])
+    )
+    if (
+        not shared_artist
+        or first_parts["version_flags"] != second_parts["version_flags"]
+    ):
+        return False
+    first_title = first_parts["base_title"]
+    second_title = second_parts["base_title"]
+    if first_title == second_title:
+        return True
+
+    first_duration = first.get("duration_s")
+    second_duration = second.get("duration_s")
+    if (
+        first_duration is None
+        or second_duration is None
+        or abs(float(first_duration) - float(second_duration)) > CATALOG_DURATION_TOLERANCE_S
+    ):
+        return False
+    longer_title, shorter_title = sorted(
+        (first_title, second_title), key=len, reverse=True
+    )
+    first_album = normalize_comparison_text(first.get("album"))
+    second_album = normalize_comparison_text(second.get("album"))
+    longer_album, shorter_album = sorted(
+        (first_album, second_album), key=len, reverse=True
+    )
+    return (
+        longer_title.startswith(shorter_title + " from ")
+        and bool(shorter_album)
+        and shorter_album in longer_album
     )
 
 
@@ -443,6 +474,8 @@ def select_best_track_match(source, candidates):
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] < MATCH_MIN_SCORE:
         return None
+    if scored[0][0] >= 1.0:
+        return scored[0][1], scored[0][0]
     # Single, album and remaster listings of one song are not competing answers.
     runner_up = max(
         (
