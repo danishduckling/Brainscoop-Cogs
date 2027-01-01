@@ -923,10 +923,10 @@ class TrackResolver:
         entry = cache.get(source_key)
         if not isinstance(entry, dict) or not isinstance(entry.get("identity"), dict):
             return None
+        if entry.get("version") != CACHE_VERSION:
+            return None
         expires_at = entry.get("expires_at")
-        if expires_at is not None and (
-            expires_at <= time.time() or entry.get("version") != CACHE_VERSION
-        ):
+        if expires_at is not None and expires_at <= time.time():
             return None
         return entry["identity"]
 

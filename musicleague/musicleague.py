@@ -411,49 +411,36 @@ if hasattr(discord.ui, "DynamicItem"):
                 generation=self.generation,
             )
 
-    class PlaylistListenButton(
+    class RetiredPlaylistListenButton(
         discord.ui.DynamicItem[discord.ui.Button],
         template=(
             r"^mll:(?P<week_start>\d{4}-\d{2}-\d{2}):(?P<song_number>\d+)"
             r"(?::(?P<generation>[0-9a-f]{12}))?$"
         ),
     ):
-        def __init__(self, week_start, song_number, generation=None):
-            self.week_start = week_start
-            self.song_number = song_number
-            self.generation = generation
-            button = discord.ui.Button(
-                label="Listen on Discord",
-                style=discord.ButtonStyle.secondary,
-                custom_id=(
-                    f"mll:{week_start}:{song_number}"
-                    + (f":{generation}" if generation else "")
-                ),
-            )
-            super().__init__(button)
-
         @classmethod
-        async def from_custom_id(cls, _interaction, _item, match):
-            return cls(match["week_start"], int(match["song_number"]), match["generation"])
+        async def from_custom_id(cls, _interaction, _item, _match):
+            return cls()
+
+        def __init__(self):
+            super().__init__(
+                discord.ui.Button(
+                    label="Removed control",
+                    style=discord.ButtonStyle.secondary,
+                    custom_id="mll:2000-01-01:0",
+                )
+            )
 
         async def callback(self, interaction):
-            cog = interaction.client.get_cog("musicleague")
-            if cog is None:
-                await _respond_with_music_league_embed(
-                    interaction,
-                    _music_league_embed(
-                        "Music League unavailable",
-                        "The listening controls are temporarily unavailable.",
-                        EMBED_ERROR,
-                    ),
-                    ephemeral=True,
-                )
-                return
-            await cog._show_discord_player(
+            await _respond_with_music_league_embed(
                 interaction,
-                self.week_start,
-                self.song_number,
-                generation=self.generation,
+                _music_league_embed(
+                    "Listening control removed",
+                    "This older playlist control is no longer available. "
+                    "Use the Spotify or YouTube Music links shown on the song.",
+                    EMBED_WARNING,
+                ),
+                ephemeral=True,
             )
 
     class SubmitSongButton(
@@ -1255,7 +1242,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             )
             self.bot.add_dynamic_items(
                 PlaylistVoteButton,
-                PlaylistListenButton,
+                RetiredPlaylistListenButton,
                 SubmitSongButton,
                 ChooseThemeButton,
             )
@@ -1276,7 +1263,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         if self._dynamic_items_registered:
             self.bot.remove_dynamic_items(
                 PlaylistVoteButton,
-                PlaylistListenButton,
+                RetiredPlaylistListenButton,
                 SubmitSongButton,
                 ChooseThemeButton,
             )
@@ -1489,27 +1476,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             lines.append(" · ".join(formatted_links))
         return "\n".join(lines)
 
-    @staticmethod
-    def _discord_player_url(song):
-        spotify_url = song.get("spotify_url")
-        if (
-            song.get("spotify_link_kind") == "direct"
-            and MusicLeague._is_https_url(spotify_url)
-        ):
-            return spotify_url
-        parsed = parse_music_link(
-            song.get("youtube_music_url") or song.get("ytm_url") or song.get("url") or ""
-        )
-        if parsed.get("platform") == "youtube" and parsed.get("source_id"):
-            return f"https://www.youtube.com/watch?v={parsed['source_id']}"
-        parsed = parse_music_link(song.get("url") or "")
-        if (
-            parsed.get("platform") == "spotify"
-            and MusicLeague._is_https_url(parsed.get("normalized_url"))
-        ):
-            return parsed["normalized_url"]
-        return None
-
     def _playlist_layout_views(
         self,
         week_start,
@@ -1650,16 +1616,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
                         style=discord.ButtonStyle.primary,
                         disabled=True,
                     )
-                    listen_button = discord.ui.Button(
-                        label="Listen on Discord",
-                        style=discord.ButtonStyle.secondary,
-                        disabled=True,
-                    )
                 else:
                     vote_button = PlaylistVoteButton(week_start, number, generation)
-                    listen_button = PlaylistListenButton(week_start, number, generation)
-                    if self._discord_player_url(song) is None:
-                        listen_button.item.disabled = True
                 artwork = song.get("artwork_url")
                 if self._is_https_url(artwork):
                     playlist_container.add_item(
@@ -1673,13 +1631,13 @@ class MusicLeague(commands.Cog, name="musicleague"):
                             ),
                         )
                     )
-                    playlist_container.add_item(
-                        discord.ui.ActionRow(vote_button, listen_button)
-                    )
+                    playlist_container.add_item(discord.ui.ActionRow(vote_button))
                 else:
-                    playlist_container.add_item(text)
                     playlist_container.add_item(
-                        discord.ui.ActionRow(vote_button, listen_button)
+                        discord.ui.Section(
+                            text,
+                            accessory=vote_button,
+                        )
                     )
 
             if page_index == len(pages) - 1:
@@ -1830,82 +1788,6 @@ class MusicLeague(commands.Cog, name="musicleague"):
             view=view,
         )
 
-    async def _show_discord_player(
-        self, interaction, week_start, song_number, generation=None
-    ):
-        guild = interaction.guild
-        if guild is None:
-            await self._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⚠️ Server only",
-                    "Music League listening is only available in a server.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-        current_week_start, phase, _ = await self._get_weekly_state(guild)
-        if phase != "voting" or current_week_start != week_start:
-            await self._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⏳ Playlist closed",
-                    "This listening button is only available for the current voting round.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-        rounds = await self.config.guild(guild).rounds()
-        round_data = rounds.get(week_start)
-        submissions = round_data.get("submissions", []) if round_data else []
-        if round_data and round_data.get("generation") != generation:
-            await self._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⚠️ Playlist expired",
-                    "This playlist is from before the game was restarted.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-        if song_number < 1 or song_number > len(submissions):
-            await self._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⚠️ Song unavailable",
-                    "That song is no longer in the current playlist.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-        song = submissions[song_number - 1]
-        url = self._discord_player_url(song)
-        if url is None:
-            await self._respond_with_embed(
-                interaction,
-                _music_league_embed(
-                    "⚠️ Player unavailable",
-                    "This entry does not have a playable Spotify or YouTube link.",
-                    EMBED_WARNING,
-                ),
-                ephemeral=True,
-            )
-            return
-        title = discord.utils.escape_markdown(
-            str(song.get("title") or "Unknown title")[:150]
-        )
-        artist = discord.utils.escape_markdown(str(song.get("artist") or "")[:150])
-        content = f"## {title}" + (f"\n*{artist}*" if artist else "") + f"\n\n{url}"
-        await interaction.response.send_message(
-            content=content,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-
     async def _save_button_vote(
         self,
         interaction,
@@ -1984,6 +1866,15 @@ class MusicLeague(commands.Cog, name="musicleague"):
         force_new=False,
     ):
         submissions = round_data.get("submissions", [])
+        replaced_message_ids = []
+        if force_new:
+            replaced_message_ids = list(
+                round_data.get("playlist_message_ids")
+                or ([round_data["voting_announcement_message_id"]]
+                    if round_data.get("voting_announcement_message_id") is not None
+                    else [])
+            )
+            round_data["generation"] = uuid.uuid4().hex[:12]
         if not submissions:
             timezone_name = await self.config.guild(guild).timezone()
             try:
@@ -2001,6 +1892,21 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     guild.id,
                 )
                 return False
+            for old_message_id in set(replaced_message_ids):
+                try:
+                    old_message = await channel.fetch_message(old_message_id)
+                    await old_message.delete()
+                except discord.NotFound:
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    LOGGER.warning(
+                        "Could not delete superseded playlist message %s in guild %s; "
+                        "its controls have expired",
+                        old_message_id,
+                        guild.id,
+                    )
+            round_data["playlist_message_ids"] = []
+            round_data["voting_announcement_message_id"] = None
             round_data["playlist_published"] = True
             return True
         if not self._components_v2_available():
@@ -2134,6 +2040,19 @@ class MusicLeague(commands.Cog, name="musicleague"):
 
         if message_ids:
             round_data["voting_announcement_message_id"] = message_ids[0]
+        for old_message_id in set(replaced_message_ids) - set(message_ids):
+            try:
+                old_message = await channel.fetch_message(old_message_id)
+                await old_message.delete()
+            except discord.NotFound:
+                continue
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.warning(
+                    "Could not delete superseded playlist message %s in guild %s; "
+                    "its controls have expired",
+                    old_message_id,
+                    guild.id,
+                )
         round_data["playlist_published"] = True
         return True
 
@@ -3107,7 +3026,8 @@ class MusicLeague(commands.Cog, name="musicleague"):
             "🎮 Game Master role updated",
             (
                 f"Members with {role.mention} can use `/musicleague forceresolve`, "
-                "`/musicleague forceprompt`, and `/musicleague triggerphase`."
+                "`/musicleague forceprompt`, `/musicleague triggerphase`, and "
+                "`/musicleague testlink`."
             ),
             colour=EMBED_SUCCESS,
             ephemeral=True,
@@ -3324,9 +3244,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
 
     @musicleague.command(name="testlink")
-    @commands.admin_or_permissions(manage_guild=True)
+    @_game_master_or_admin()
     async def test_link(self, ctx, url: str):
-        """Admin: Diagnose a music link without saving it or changing resolver cache."""
+        """Admin/Game Master: Diagnose a link without saving it or changing cache."""
         if ctx.interaction is not None:
             await ctx.defer(ephemeral=True)
         parsed = parse_music_link(url.strip())
@@ -3503,13 +3423,26 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await self.track_resolver.enrich_isrc(resolved)
         scope = await guild_config.duplicate_scope()
         same_work_policy = await guild_config.same_work_policy()
+        current_week_start, scheduled_phase, _ = await self._get_weekly_state(guild)
 
         async with guild_config.rounds() as rounds:
-            if rounds.get(week_start, {}).get("generation") != generation:
+            current_round = rounds.get(week_start)
+            phase_override = current_round.get("phase_override") if current_round else None
+            current_phase = (
+                phase_override
+                if phase_override in {"submissions", "voting"}
+                else scheduled_phase
+            )
+            if (
+                current_week_start != week_start
+                or current_phase != "submissions"
+                or current_round is None
+                or current_round.get("generation") != generation
+            ):
                 return (
                     "⚠️ Submission not saved",
-                    "The game was restarted while your song was being processed. "
-                    "Please submit it again.",
+                    "The round changed while your song was being processed. "
+                    "Please try again when submissions are open.",
                     EMBED_WARNING,
                 )
             updated_cache = dict(await guild_config.track_identity_cache())
