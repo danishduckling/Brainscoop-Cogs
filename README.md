@@ -100,9 +100,8 @@ button to privately view their entry and change it. Playlist entries retain thei
 artwork thumbnails where available. Longer player-facing messages use clear section headings to make the
 next step easy to spot. Playlist service links use the server's custom
 `Spotify` and `Youtube` emoji when available; the link labels remain readable
-without them. Playlist entries can use **Listen on Discord** to open a private
-Spotify or YouTube player without posting a link to the channel.
-`/musicleague preview` reuses the live playlist and submission renderers for
+without them. `/musicleague preview` reuses the live playlist and submission
+renderers for
 accurate samples. Public samples include the banner; private samples do not.
 
 Music League graphics by `@ThatMadisyn` on Discord.
@@ -301,8 +300,6 @@ does not pause or cancel any ban deadline already announced by a warning.
 - Sends successful submitters a private preview of their playlist entry, with
   artwork aligned with the song entry, available service links, and a prefilled
   **Change submission** button.
-- Lets playlist viewers listen privately in Discord through a Spotify or
-  YouTube URL unfurl.
 - Lets admins preview public and private message designs with
   `/musicleague preview`.
 - Announces the previous round's results before the next round opens. Only

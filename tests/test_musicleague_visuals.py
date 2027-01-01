@@ -250,15 +250,57 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(attachments[0].filename, "music-league-banner.png")
             attachments[0].close()
 
+    async def test_forced_playlist_republish_rotates_generation_and_removes_old_messages(self):
+        guild = MagicMock()
+        guild.get_role.return_value = None
+        config = MagicMock()
+        config.timezone = AsyncMock(return_value="UTC")
+        config.notification_role_id = AsyncMock(return_value=None)
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._enrich_submissions = AsyncMock()
+        channel = MagicMock()
+        old_message = MagicMock(delete=AsyncMock())
+        channel.fetch_message = AsyncMock(return_value=old_message)
+        channel.send = AsyncMock(
+            side_effect=[MagicMock(id=10), MagicMock(id=11), MagicMock(id=12)]
+        )
+        round_data = {
+            "submissions": self.songs,
+            "generation": "123456abcdef",
+            "playlist_message_ids": [1, 2, 3],
+        }
+
+        self.assertTrue(
+            await self.cog._publish_playlist(
+                guild, channel, "2026-12-20", round_data, force_new=True
+            )
+        )
+        self.assertNotEqual(round_data["generation"], "123456abcdef")
+        self.assertEqual(round_data["playlist_message_ids"], [10, 11, 12])
+        self.assertEqual(channel.fetch_message.await_count, 3)
+        self.assertEqual(old_message.delete.await_count, 3)
+        for call in channel.send.await_args_list:
+            call.kwargs["files"][0].close()
+
     async def test_empty_round_posts_notice_instead_of_playlist(self):
         guild = MagicMock()
         self.cog.config = MagicMock()
         self.cog.config.guild.return_value.timezone = AsyncMock(return_value="UTC")
         self.cog._send_embed_object = AsyncMock()
         channel = MagicMock()
-        round_data = {"submissions": []}
+        old_message = MagicMock(delete=AsyncMock())
+        channel.fetch_message = AsyncMock(return_value=old_message)
+        round_data = {
+            "submissions": [],
+            "generation": "123456abcdef",
+            "playlist_message_ids": [9],
+            "voting_announcement_message_id": 9,
+        }
         self.assertTrue(
-            await self.cog._publish_playlist(guild, channel, "2026-12-27", round_data)
+            await self.cog._publish_playlist(
+                guild, channel, "2026-12-27", round_data, force_new=True
+            )
         )
         call = self.cog._send_embed_object.await_args
         next_round = int(
@@ -266,6 +308,10 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(f"<t:{next_round}:F>", call.args[1].description)
         self.assertTrue(round_data["playlist_published"])
+        self.assertNotEqual(round_data["generation"], "123456abcdef")
+        self.assertEqual(round_data["playlist_message_ids"], [])
+        self.assertIsNone(round_data["voting_announcement_message_id"])
+        old_message.delete.assert_awaited_once()
         call.kwargs["files"][0].close()
 
     async def test_new_round_posts_results_with_theme_button_first(self):
@@ -537,74 +583,21 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[Listen on Spotify]", text)
         self.assertIn("[Listen on YouTube Music]", text)
 
-    def test_playlist_player_url_prefers_discord_friendly_direct_match(self):
-        song = {
-            "spotify_url": "https://open.spotify.com/track/abc",
-            "spotify_link_kind": "direct",
-            "youtube_music_url": "https://music.youtube.com/watch?v=video123",
-            "ytm_link_kind": "direct",
-        }
-        self.assertEqual(
-            self.cog._discord_player_url(song),
-            "https://open.spotify.com/track/abc",
+    async def test_retired_listen_control_explains_removal(self):
+        source = self.module.RetiredPlaylistListenButton()
+        match = source.template.fullmatch(
+            "mll:2026-12-20:1:123456abcdef"
         )
-        song["spotify_url"] = None
-        self.assertEqual(
-            self.cog._discord_player_url(song),
-            "https://www.youtube.com/watch?v=video123",
-        )
-
-    async def test_playlist_listen_button_posts_private_discord_player(self):
-        song = {
-            "title": "Song",
-            "artist": "Artist",
-            "spotify_url": "https://open.spotify.com/track/abc",
-            "spotify_link_kind": "direct",
-        }
-        self.cog._get_weekly_state = AsyncMock(
-            return_value=("2026-12-20", "voting", "UTC")
-        )
-        self.cog.config = MagicMock()
-        self.cog.config.guild.return_value.rounds = AsyncMock(
-            return_value={
-                "2026-12-20": {
-                    "generation": "123456abcdef",
-                    "submissions": [song],
-                }
-            }
+        button = await self.module.RetiredPlaylistListenButton.from_custom_id(
+            None, None, match
         )
         interaction = MagicMock()
-        interaction.guild = MagicMock()
-        interaction.response.send_message = AsyncMock()
-        await self.cog._show_discord_player(
-            interaction, "2026-12-20", 1, generation="123456abcdef"
-        )
-        interaction.response.send_message.assert_awaited_once()
-        kwargs = interaction.response.send_message.await_args.kwargs
-        self.assertTrue(kwargs["ephemeral"])
-        self.assertIn("https://open.spotify.com/track/abc", kwargs["content"])
-
-    async def test_playlist_listen_button_rejects_stale_playlist(self):
-        self.cog._get_weekly_state = AsyncMock(
-            return_value=("2026-12-20", "voting", "UTC")
-        )
-        self.cog.config = MagicMock()
-        self.cog.config.guild.return_value.rounds = AsyncMock(
-            return_value={
-                "2026-12-20": {
-                    "generation": "newgeneration",
-                    "submissions": [{}],
-                }
-            }
-        )
-        self.cog._respond_with_embed = AsyncMock()
-        interaction = MagicMock()
-        interaction.guild = MagicMock()
-        await self.cog._show_discord_player(
-            interaction, "2026-12-20", 1, generation="oldgeneration"
-        )
-        self.assertIn("expired", self.cog._respond_with_embed.await_args.args[1].title)
-        self.assertTrue(self.cog._respond_with_embed.await_args.kwargs["ephemeral"])
+        with patch.object(
+            self.module, "_respond_with_music_league_embed", new=AsyncMock()
+        ) as respond:
+            await button.callback(interaction)
+        self.assertTrue(respond.await_args.kwargs["ephemeral"])
+        self.assertIn("removed", respond.await_args.args[1].title)
 
     async def test_testlink_diagnoses_without_persisting_cache(self):
         identity = {
@@ -1017,6 +1010,24 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.identity["spotify_url"])
         self.assertIsNotNone(result.identity["ytm_url"])
 
+    def test_permanent_cache_entries_still_respect_version(self):
+        cache_version = self.module.TrackResolver._get_cache.__globals__[
+            "CACHE_VERSION"
+        ]
+        cache = {
+            "spotify:abc": {
+                "identity": {"title": "Song"},
+                "expires_at": None,
+                "version": cache_version - 1,
+            }
+        }
+        self.assertIsNone(self.module.TrackResolver._get_cache(cache, "spotify:abc"))
+        cache["spotify:abc"]["version"] = cache_version
+        self.assertEqual(
+            self.module.TrackResolver._get_cache(cache, "spotify:abc"),
+            {"title": "Song"},
+        )
+
     async def test_restart_requires_confirmation(self):
         self.cog.config = MagicMock()
         self.cog._send_embed = AsyncMock()
@@ -1132,7 +1143,53 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             MagicMock(), 1, "https://open.spotify.com/track/abc123"
         )
         self.assertIn("Submission not saved", title)
-        self.assertIn("restarted", message)
+        self.assertIn("round changed", message)
+        self.assertEqual(rounds[week_start]["submissions"], [])
+        config.track_identity_cache.set.assert_not_awaited()
+        self.cog._persist_resolved_identity.assert_not_awaited()
+
+    async def test_submission_in_flight_does_not_cross_into_voting(self):
+        week_start = "2026-12-20"
+        rounds = {
+            week_start: {
+                "generation": "123456abcdef",
+                "submissions": [],
+                "votes": {},
+            }
+        }
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config = MagicMock()
+        config.rounds.return_value = context
+        config.duplicate_scope = AsyncMock(return_value="round")
+        config.same_work_policy = AsyncMock(return_value="block")
+        config.track_identity_cache = AsyncMock(return_value={})
+        config.track_identity_cache.set = AsyncMock()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._get_weekly_state = AsyncMock(
+            side_effect=[
+                (week_start, "submissions", "UTC"),
+                (week_start, "submissions", "UTC"),
+            ]
+        )
+        self.cog._persist_resolved_identity = AsyncMock()
+
+        async def start_voting_during_lookup(*args, **kwargs):
+            rounds[week_start]["phase_override"] = "voting"
+            return {"title": "Song"}, None
+
+        self.cog.track_resolver = MagicMock(
+            resolve=AsyncMock(side_effect=start_voting_during_lookup),
+            enrich_isrc=AsyncMock(),
+        )
+
+        title, message, _ = await self.cog._process_submission(
+            MagicMock(), 1, "https://open.spotify.com/track/abc123"
+        )
+        self.assertIn("Submission not saved", title)
+        self.assertIn("round changed", message)
         self.assertEqual(rounds[week_start]["submissions"], [])
         config.track_identity_cache.set.assert_not_awaited()
         self.cog._persist_resolved_identity.assert_not_awaited()
@@ -1229,9 +1286,5 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             button = self.module.PlaylistVoteButton(week_start, 1, expected)
             match = button.template.fullmatch(button.item.custom_id)
             restored = await self.module.PlaylistVoteButton.from_custom_id(None, None, match)
-            self.assertEqual(restored.generation, expected)
-            button = self.module.PlaylistListenButton(week_start, 1, expected)
-            match = button.template.fullmatch(button.item.custom_id)
-            restored = await self.module.PlaylistListenButton.from_custom_id(None, None, match)
             self.assertEqual(restored.generation, expected)
 
