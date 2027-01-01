@@ -442,6 +442,8 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.set_game_master_role(ctx, role)
         config.game_master_role_id.set.assert_awaited_once_with(42)
         self.assertIn("forceresolve", self.cog._send_embed.await_args.args[2])
+        self.assertIn("manuallinks", self.cog._send_embed.await_args.args[2])
+        self.assertIn("forceaccept", self.cog._send_embed.await_args.args[2])
 
         config.game_master_role_id.set.reset_mock()
         await self.cog.set_game_master_role(ctx, None)
@@ -923,13 +925,25 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         spotapi.Catalogue.assert_called_once()
         catalogue.close.assert_awaited_once()
 
-    async def test_spotapi_rejects_ambiguous_and_incompatible_candidates(self):
+    async def test_spotapi_exact_match_wins_over_nearby_candidate(self):
         source = {"title": "Midnight Song", "artists": ["Artist"], "duration_s": 200}
-        for tracks in (
+        verified = dict(source, spotify_id="one")
+        provider, spotify, _, spotapi = self._spotapi_fixture(
             [
                 self._spotapi_track("one", "Midnight Song"),
                 self._spotapi_track("two", "Midnight Songs"),
             ],
+            verified,
+        )
+        with patch.dict(sys.modules, {"spotapi": spotapi}):
+            match = await provider.get(source)
+            await provider.close()
+        self.assertEqual(match["spotify_id"], "one")
+        spotify.get.assert_awaited_once_with("one")
+
+    async def test_spotapi_rejects_incompatible_candidates(self):
+        source = {"title": "Midnight Song", "artists": ["Artist"], "duration_s": 200}
+        for tracks in (
             [self._spotapi_track("live", "Midnight Song (Live)")],
             [self._spotapi_track("long", duration=210)],
         ):
