@@ -188,7 +188,7 @@ with Manage Server. **Game Master** means a member of the role configured with
 | `/musicleague gamemaster [role:<role>]` | Admin | Set the Game Master role; omit `role` to clear it. |
 | `/musicleague forceprompt prompt:<text>` | Admin or Game Master | Set or replace the current round's theme and refresh an active submissions announcement. |
 | `/musicleague restart confirm:<True\|False>` | Bot admin or Administrator | Clear game history and reopen submissions; settings are retained. |
-| `/musicleague triggerphase phase:<submissions\|voting>` | Admin or Game Master | Force the current round into a phase and publish its announcement. |
+| `/musicleague triggerphase phase:<submissions\|voting>` | Admin or Game Master | Force the current round into a phase and publish or refresh its announcement. A forced submissions round remains active until the next Wednesday, then voting remains active until Sunday; scheduled checks do not announce an already-active phase twice. |
 | `/musicleague submit url:<url>` | Everyone during submissions | Submit a song or replace the caller's current submission. |
 | `/musicleague upgradelink spotify_url:<url>` | Current submitter | Add a verified Spotify direct link to the caller's current submission. |
 | `/musicleague playlist` | Everyone during voting | Show the public playlist privately through a slash response. Prefix use remains public. |

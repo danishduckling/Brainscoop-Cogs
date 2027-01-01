@@ -4,6 +4,7 @@ import logging
 import sys
 import types
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -113,6 +114,76 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Third", ranking)
         self.assertNotIn("Fourth", ranking)
         self.assertIn("…and 1 more", ranking)
+
+    def test_forced_submission_deadline_advances_past_missed_wednesday(self):
+        timezone = pytz.timezone("UTC")
+        now = timezone.localize(datetime(2026, 12, 31, 9, 0))
+        normal = self.module._submission_open_embed(
+            "2026-12-27", "UTC", None, now=now
+        )
+        forced = self.module._submission_open_embed(
+            "2026-12-27",
+            "UTC",
+            None,
+            now=now,
+            force_deadline_after_now=True,
+        )
+        self.assertIn(
+            "<t:1799193600:F>",
+            forced.fields[-1].value,
+        )
+        self.assertIn(
+            "<t:1798588800:F>",
+            normal.fields[-1].value,
+        )
+
+    async def test_manual_round_survives_sunday_without_new_announcement(self):
+        timezone = pytz.timezone("UTC")
+        schedule = {
+            "submissions_until": timezone.localize(
+                datetime(2027, 1, 6)
+            ).timestamp(),
+            "voting_until": timezone.localize(
+                datetime(2027, 1, 10)
+            ).timestamp(),
+        }
+        rounds = {
+            "2026-12-27": {
+                "announced_phase": "submissions",
+                "submissions": [],
+                "votes": {},
+                "phase_override": "submissions",
+                "manual_phase_schedule": schedule,
+            }
+        }
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=rounds)
+        context.__aexit__ = AsyncMock(return_value=False)
+        config = MagicMock()
+        config.timezone = AsyncMock(return_value="UTC")
+        config.submissions = AsyncMock(return_value=[])
+        config.rounds.return_value = context
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+
+        with patch.object(self.module, "datetime") as mocked_datetime:
+            mocked_datetime.now.return_value = timezone.localize(
+                datetime(2027, 1, 4, 9, 0)
+            )
+            week_start, phase, _ = await self.cog._get_weekly_state(MagicMock())
+        self.assertEqual(week_start, "2026-12-27")
+        self.assertEqual(phase, "submissions")
+        self.assertNotIn("2027-01-03", rounds)
+
+        rounds["2026-12-27"]["announced_phase"] = "voting"
+        rounds["2026-12-27"]["playlist_published"] = True
+        with patch.object(self.module, "datetime") as mocked_datetime:
+            mocked_datetime.now.return_value = timezone.localize(
+                datetime(2027, 1, 7, 9, 0)
+            )
+            week_start, phase, _ = await self.cog._get_weekly_state(MagicMock())
+        self.assertEqual(week_start, "2026-12-27")
+        self.assertEqual(phase, "voting")
 
     async def test_submit_button_checks_current_round_before_opening_modal(self):
         interaction = MagicMock()
@@ -378,6 +449,65 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rounds["2027-01-03"]["prompt"], "Rain")
         self.cog._refresh_results.assert_awaited_once_with(guild, "2026-12-20")
         self.assertTrue(self.cog._theme_is_chosen(rounds, "2026-12-20"))
+
+    async def test_forced_submissions_edits_existing_announcement_without_clearing_entries(self):
+        submission = {"user_id": 1, "title": "Kept song"}
+        rounds = {
+            "2026-12-27": {
+                "announced_phase": "submissions",
+                "submissions": [submission],
+                "votes": {},
+                "generation": "123456abcdef",
+                "submission_announcement_message_id": 99,
+            }
+        }
+        config = MagicMock()
+        config.announcement_channel_id = AsyncMock(return_value=5)
+        config.notification_role_id = AsyncMock(return_value=None)
+        config.rounds = AsyncMock(return_value=rounds)
+
+        class Rounds:
+            def __call__(self):
+                return self
+
+            def __await__(self):
+                async def get():
+                    return rounds
+                return get().__await__()
+
+            async def __aenter__(self):
+                return rounds
+
+            async def __aexit__(self, *args):
+                return False
+
+        config.rounds = Rounds()
+        self.cog.config = MagicMock()
+        self.cog.config.guild.return_value = config
+        self.cog._dynamic_items_registered = True
+        self.cog._get_weekly_state = AsyncMock(
+            return_value=("2026-12-27", "submissions", "UTC")
+        )
+        message = MagicMock(id=99, edit=AsyncMock())
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.fetch_message = AsyncMock(return_value=message)
+        channel.send = AsyncMock()
+        guild = MagicMock()
+        guild.get_channel.return_value = channel
+
+        self.assertTrue(
+            await self.cog._announce_phase(
+                guild,
+                force_phase="submissions",
+                force_week_start="2026-12-27",
+            )
+        )
+        channel.send.assert_not_awaited()
+        channel.fetch_message.assert_awaited_once_with(99)
+        message.edit.assert_awaited_once()
+        self.assertIs(rounds["2026-12-27"]["submissions"][0], submission)
+        for attachment in message.edit.await_args.kwargs["attachments"]:
+            attachment.close()
 
     async def test_force_prompt_updates_current_round_and_active_announcement(self):
         rounds = {

@@ -196,12 +196,26 @@ def _submission_open_embed(
     timezone_name,
     prompt,
     submit_button_available=True,
+    now=None,
+    closes_at=None,
+    force_deadline_after_now=False,
 ):
     timezone = pytz.timezone(timezone_name)
     closes_on = date.fromisoformat(week_start) + timedelta(days=3)
-    closes_at = timezone.localize(
-        datetime.combine(closes_on, datetime.min.time())
-    )
+    if closes_at is None and force_deadline_after_now:
+        local_now = now or datetime.now(timezone)
+        if local_now.tzinfo is None:
+            local_now = timezone.localize(local_now)
+        else:
+            local_now = local_now.astimezone(timezone)
+        while closes_on <= local_now.date():
+            closes_on += timedelta(days=7)
+    if closes_at is None:
+        closes_at = timezone.localize(
+            datetime.combine(closes_on, datetime.min.time())
+        )
+    elif isinstance(closes_at, (int, float)):
+        closes_at = datetime.fromtimestamp(closes_at, timezone)
     theme = " ".join(str(prompt or "").splitlines()).strip()[:500]
     has_theme = bool(theme)
     theme = (
@@ -1866,6 +1880,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         week_start,
         round_data,
         force_new=False,
+        deadline=None,
     ):
         submissions = round_data.get("submissions", [])
         replaced_message_ids = []
@@ -1922,7 +1937,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
         await self._enrich_submissions(guild, submissions)
         guild_config = self.config.guild(guild)
         timezone_name = await guild_config.timezone()
-        deadline = self._get_voting_deadline(week_start, timezone_name)
+        deadline = deadline or self._get_voting_deadline(week_start, timezone_name)
         role_id = await self.config.guild(guild).notification_role_id()
         role = guild.get_role(role_id) if role_id is not None else None
         role_mention = None
@@ -2061,10 +2076,32 @@ class MusicLeague(commands.Cog, name="musicleague"):
     async def _get_weekly_state(self, guild):
         guild_config = self.config.guild(guild)
         timezone_name = await guild_config.timezone()
-        local_now = datetime.now(pytz.timezone(timezone_name))
+        timezone = pytz.timezone(timezone_name)
+        local_now = datetime.now(timezone)
         week_start, phase = get_week_start_and_phase(local_now.date())
         async with guild_config.rounds() as rounds:
             legacy_submissions = await guild_config.submissions()
+            active_manual_rounds = []
+            for candidate_week_start, candidate_round in rounds.items():
+                schedule = candidate_round.get("manual_phase_schedule") or {}
+                submissions_until = schedule.get("submissions_until")
+                voting_until = schedule.get("voting_until")
+                if (
+                    isinstance(submissions_until, (int, float))
+                    and local_now.timestamp() < submissions_until
+                ):
+                    active_manual_rounds.append(
+                        (submissions_until, candidate_week_start, "submissions")
+                    )
+                elif (
+                    isinstance(voting_until, (int, float))
+                    and local_now.timestamp() < voting_until
+                ):
+                    active_manual_rounds.append(
+                        (voting_until, candidate_week_start, "voting")
+                    )
+            if active_manual_rounds:
+                _, week_start, phase = min(active_manual_rounds)
             current_round = rounds.setdefault(
                 week_start,
                 {
@@ -2088,7 +2125,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 )
                 await guild_config.submissions.set([])
 
-        if round_override in {"submissions", "voting"}:
+        if not active_manual_rounds and round_override in {"submissions", "voting"}:
             phase = round_override
         return week_start, phase, timezone_name
 
@@ -2116,7 +2153,12 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 },
             )
             round_override = rounds[week_start].get("phase_override")
-            if force_phase is None and round_override in {"submissions", "voting"}:
+            manual_schedule = rounds[week_start].get("manual_phase_schedule")
+            if (
+                force_phase is None
+                and not manual_schedule
+                and round_override in {"submissions", "voting"}
+            ):
                 phase = round_override
         channel_id = await guild_config.announcement_channel_id()
         if channel_id is None:
@@ -2159,7 +2201,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             if (
                 previous_round
                 and get_round_winners(previous_round)
-                and (force_phase is not None or not previous_round.get("results_message_id"))
+                and not previous_round.get("results_message_id")
                 and not await self._post_results(guild, channel, previous_week_start)
             ):
                 return False
@@ -2168,8 +2210,56 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 timezone_name,
                 current_round.get("prompt"),
                 self._dynamic_items_registered,
+                closes_at=(
+                    current_round.get("manual_phase_schedule") or {}
+                ).get("submissions_until"),
+            )
+            existing_message_id = (
+                current_round.get("submission_announcement_message_id")
+                if force_phase is not None
+                else None
             )
             try:
+                message = (
+                    await channel.fetch_message(existing_message_id)
+                    if existing_message_id
+                    else None
+                )
+                if message is not None:
+                    layout_view = _music_league_layout_view(
+                        announcement_embed,
+                        controls=self._submission_button_view(),
+                        leading_text=None,
+                        banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                    )
+                    if layout_view is not None:
+                        await message.edit(
+                            content=None,
+                            embeds=[],
+                            attachments=[_banner_file()],
+                            view=layout_view,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    else:
+                        announcement_embed.set_image(url=MUSIC_LEAGUE_BANNER_MEDIA)
+                        await message.edit(
+                            content=None,
+                            embeds=[announcement_embed],
+                            attachments=[_banner_file()],
+                            view=self._submission_button_view(),
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                else:
+                    message = await self._send_embed_object(
+                        channel,
+                        announcement_embed,
+                        content=role.mention if role is not None else None,
+                        view=self._submission_button_view(),
+                        allowed_mentions=allowed_mentions,
+                        banner_media=MUSIC_LEAGUE_BANNER_MEDIA,
+                        files=[_banner_file()],
+                    )
+            except discord.NotFound:
                 message = await self._send_embed_object(
                     channel,
                     announcement_embed,
@@ -2197,6 +2287,16 @@ class MusicLeague(commands.Cog, name="musicleague"):
                 rounds[week_start]["submission_announcement_message_id"] = message.id
                 rounds[week_start]["submission_announcement_channel_id"] = channel.id
         else:
+            voting_until = (
+                current_round.get("manual_phase_schedule") or {}
+            ).get("voting_until")
+            deadline = (
+                datetime.fromtimestamp(
+                    voting_until, pytz.timezone(timezone_name)
+                )
+                if voting_until is not None
+                else None
+            )
             async with guild_config.rounds() as rounds:
                 published = await self._publish_playlist(
                     guild,
@@ -2204,6 +2304,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     week_start,
                     rounds[week_start],
                     force_new=force_phase is not None,
+                    deadline=deadline,
                 )
             if not published:
                 return False
@@ -3208,6 +3309,32 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     "votes": {},
                 },
             )
+            local_now = datetime.now(pytz.timezone(await guild_config.timezone()))
+            days_until_wednesday = (2 - local_now.weekday()) % 7
+            if days_until_wednesday == 0:
+                days_until_wednesday = 7
+            submissions_deadline = local_now.replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) + timedelta(days=days_until_wednesday)
+            voting_deadline = submissions_deadline + timedelta(days=4)
+            if phase == "submissions":
+                round_data["manual_phase_schedule"] = {
+                    "submissions_until": submissions_deadline.timestamp(),
+                    "voting_until": voting_deadline.timestamp(),
+                }
+            else:
+                days_until_sunday = (6 - local_now.weekday()) % 7
+                if days_until_sunday == 0:
+                    days_until_sunday = 7
+                round_data["manual_phase_schedule"] = {
+                    "submissions_until": local_now.timestamp(),
+                    "voting_until": (
+                        local_now.replace(
+                            hour=0, minute=0, second=0, microsecond=0
+                        )
+                        + timedelta(days=days_until_sunday)
+                    ).timestamp(),
+                }
             round_data["phase_override"] = phase
             round_data["announced_phase"] = None
             if phase == "voting":
@@ -3526,11 +3653,20 @@ class MusicLeague(commands.Cog, name="musicleague"):
         async with guild_config.rounds() as rounds:
             current_round = rounds.get(week_start)
             phase_override = current_round.get("phase_override") if current_round else None
-            current_phase = (
-                phase_override
-                if phase_override in {"submissions", "voting"}
-                else scheduled_phase
-            )
+            manual_schedule = (
+                current_round.get("manual_phase_schedule") if current_round else None
+            ) or {}
+            now_timestamp = datetime.now().timestamp()
+            if now_timestamp < manual_schedule.get("submissions_until", 0):
+                current_phase = "submissions"
+            elif now_timestamp < manual_schedule.get("voting_until", 0):
+                current_phase = "voting"
+            else:
+                current_phase = (
+                    phase_override
+                    if phase_override in {"submissions", "voting"}
+                    else scheduled_phase
+                )
             if (
                 current_week_start != week_start
                 or current_phase != "submissions"
