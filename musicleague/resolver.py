@@ -78,6 +78,20 @@ def _artist_names(values):
     return names
 
 
+def _fill_missing_metadata(source, candidate):
+    filled = {}
+    if not candidate:
+        return filled
+    for field in ("title", "album", "duration_s", "artwork_url"):
+        if source.get(field) in (None, "") and candidate.get(field) not in (None, ""):
+            source[field] = candidate[field]
+            filled[field] = candidate[field]
+    if not source.get("artists") and candidate.get("artists"):
+        source["artists"] = list(candidate["artists"])
+        filled["artists"] = list(candidate["artists"])
+    return filled
+
+
 class PoliteHttpClient:
     def __init__(self, session):
         self.session = session
@@ -252,16 +266,27 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
             "source": "youtube_oembed",
         }
 
-    async def search(self, metadata):
+    async def search(self, metadata, diagnostics=None):
         try:
             from ytmusicapi import YTMusic
         except ImportError:
             LOGGER.error("ytmusicapi is unavailable; YouTube Music search is disabled")
+            if diagnostics is not None:
+                diagnostics.update(
+                    dependency="ytmusicapi",
+                    dependency_status="unavailable",
+                )
             return []
         parts = normalize_track_parts(
             metadata.get("title"), metadata.get("artists"), metadata.get("album")
         )
         query = "{} {}".format(parts["primary_artist"], parts["base_title"]).strip()
+        if diagnostics is not None:
+            diagnostics.update(
+                dependency="ytmusicapi",
+                dependency_status="available",
+                query=query,
+            )
 
         def fetch():
             return YTMusic().search(query, filter="songs")
@@ -271,6 +296,8 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
             results = await asyncio.wait_for(task, timeout=HTTP_TIMEOUT_S)
         except Exception:
             LOGGER.warning("ytmusicapi songs search failed for %r", query, exc_info=True)
+            if diagnostics is not None:
+                diagnostics["status"] = "search error"
             return []
         candidates = []
         for result in results or []:
@@ -291,6 +318,8 @@ class YouTubeMusicMetadataProvider(SourceMetadataProvider):
                     "video_type": result.get("videoType"),
                 }
             )
+        if diagnostics is not None:
+            diagnostics["result_count"] = len(results or [])
         return candidates
 
 
@@ -310,22 +339,45 @@ class ListenBrainzSpotifyProvider(SpotifyCounterpartProvider):
         self.spotify = spotify
 
     async def get(self, metadata, diagnostics=None):
+        if diagnostics is not None:
+            diagnostics.setdefault("provider_details", {})
         artists = metadata.get("artists") or []
         title = re.sub(r"\s*[\[(][^)\]]*[\])]", "", str(metadata.get("title") or "")).strip()
         if not artists or not title:
+            if diagnostics is not None:
+                diagnostics["provider_details"]["listenbrainz"] = {
+                    "status": "skipped: incomplete metadata"
+                }
             return None
+        params = {"artist_name": artists[0], "track_name": title, "release_name": ""}
+        if diagnostics is not None:
+            diagnostics["provider_details"]["listenbrainz"] = {
+                "status": "searching",
+                "query": dict(params),
+            }
         status, payload, _ = await self.http.json(
             "GET",
             self.URL,
-            params={"artist_name": artists[0], "track_name": title, "release_name": ""},
+            params=params,
         )
         if status != 200 or not isinstance(payload, list):
+            if diagnostics is not None:
+                diagnostics["provider_details"]["listenbrainz"].update(
+                    status=f"HTTP {status}" if status else "invalid response"
+                )
             return None
         spotify_ids = [
             spotify_id
             for result in payload
             for spotify_id in result.get("spotify_track_ids") or []
         ]
+        if diagnostics is not None:
+            diagnostics["provider_details"]["listenbrainz"]["spotify_ids"] = list(
+                spotify_ids
+            )
+            diagnostics["provider_details"]["listenbrainz"]["result_count"] = len(
+                payload
+            )
         for spotify_id in spotify_ids[: self.MAX_CANDIDATES]:
             candidate = await self.spotify.get(spotify_id)
             selected = select_best_track_match(metadata, [candidate]) if candidate else None
@@ -350,10 +402,21 @@ class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
         self.spotify = spotify
 
     async def get(self, metadata, diagnostics=None):
+        if diagnostics is not None:
+            diagnostics.setdefault("provider_details", {})
         video_id = metadata.get("ytm_video_id")
         if not video_id:
+            if diagnostics is not None:
+                diagnostics["provider_details"]["musicbrainz"] = {
+                    "status": "skipped: no YouTube video ID"
+                }
             return None
         resource = "https://www.youtube.com/watch?v={}".format(video_id)
+        if diagnostics is not None:
+            diagnostics["provider_details"]["musicbrainz"] = {
+                "status": "searching",
+                "resource": resource,
+            }
         status, payload, _ = await self.http.json(
             "GET",
             "https://musicbrainz.org/ws/2/url",
@@ -407,6 +470,13 @@ class MusicBrainzSpotifyProvider(SpotifyCounterpartProvider):
             spotify_metadata = await self.spotify.get(spotify_id)
             if spotify_metadata:
                 candidates.append(spotify_metadata)
+        if diagnostics is not None:
+            diagnostics["provider_details"]["musicbrainz"]["spotify_ids"] = list(
+                spotify_ids
+            )
+            diagnostics["provider_details"]["musicbrainz"]["candidate_count"] = len(
+                candidates
+            )
         selected = select_best_track_match(metadata, candidates)
         if diagnostics is not None:
             for candidate in candidates:
@@ -451,26 +521,53 @@ class SpotAPISpotifyProvider(SpotifyCounterpartProvider):
             return await self.catalogue.search(query, types="track", limit=self.MAX_CANDIDATES)
 
     async def get(self, metadata, diagnostics=None):
+        if diagnostics is not None:
+            diagnostics.setdefault("provider_details", {})
+            diagnostics.setdefault("provider_statuses", {})
         parts = normalize_track_parts(
             metadata.get("title"), metadata.get("artists"), metadata.get("album")
         )
         if not parts["primary_artist"] or not parts["base_title"]:
+            if diagnostics is not None:
+                diagnostics["provider_details"]["spotapi"] = {
+                    "status": "skipped: incomplete metadata"
+                }
             return None
         try:
             from spotapi import Catalogue, SpotAPIError
         except ModuleNotFoundError as error:
-            if error.name != "spotapi":
-                LOGGER.warning("Optional SpotAPI is unavailable: %s", error)
+            LOGGER.error("SpotAPI dependency is unavailable: %s", error)
+            if diagnostics is not None:
+                diagnostics["provider_statuses"]["spotapi"] = "unavailable"
+                diagnostics["provider_details"]["spotapi"] = {
+                    "status": "unavailable",
+                    "error": "{}: {}".format(type(error).__name__, error),
+                }
             return None
         except ImportError as error:
-            LOGGER.warning("Optional SpotAPI is unavailable: %s", error)
+            LOGGER.error("SpotAPI dependency is unavailable: %s", error)
+            if diagnostics is not None:
+                diagnostics["provider_statuses"]["spotapi"] = "unavailable"
+                diagnostics["provider_details"]["spotapi"] = {
+                    "status": "unavailable",
+                    "error": "{}: {}".format(type(error).__name__, error),
+                }
             return None
 
         query = "{} {}".format(parts["primary_artist"], parts["base_title"])
+        if diagnostics is not None:
+            diagnostics["provider_details"]["spotapi"] = {
+                "status": "searching",
+                "query": query,
+                "limit": self.MAX_CANDIDATES,
+            }
         try:
             results = await asyncio.wait_for(self._search(Catalogue, query), timeout=HTTP_TIMEOUT_S)
         except (SpotAPIError, asyncio.TimeoutError):
             LOGGER.warning("SpotAPI Spotify search failed for %r", query, exc_info=True)
+            if diagnostics is not None:
+                diagnostics["provider_statuses"]["spotapi"] = "search error"
+                diagnostics["provider_details"]["spotapi"]["status"] = "search error"
             return None
 
         candidates = []
@@ -490,6 +587,13 @@ class SpotAPISpotifyProvider(SpotifyCounterpartProvider):
                         else None
                     ),
                 }
+            )
+        if diagnostics is not None:
+            diagnostics["provider_details"]["spotapi"]["result_count"] = len(
+                results.tracks
+            )
+            diagnostics["provider_details"]["spotapi"]["candidate_count"] = len(
+                candidates
             )
         selected = select_best_track_match(metadata, candidates)
         if diagnostics is not None:
@@ -627,8 +731,13 @@ class TrackResolver:
             TypeError,
             ValueError,
             RuntimeError,
-        ):
+        ) as error:
             LOGGER.warning("Track resolver failed for %s", parsed["normalized_url"], exc_info=True)
+            if diagnostics is not None:
+                diagnostics["resolver_failure"] = {
+                    "type": type(error).__name__,
+                    "message": str(error),
+                }
             resolved = self._fallback_identity(parsed)
         self._set_cache(cache, source_key, resolved)
         return resolved.identity, None
@@ -665,16 +774,48 @@ class TrackResolver:
         if parsed["platform"] == "spotify":
             source = await self.spotify.get(parsed["source_id"])
             if diagnostics is not None:
+                diagnostics["resolution_direction"] = "spotify_to_youtube_music"
                 diagnostics["source_metadata"] = dict(source) if source else None
+                parts = normalize_track_parts(
+                    (source or {}).get("title"),
+                    (source or {}).get("artists"),
+                    (source or {}).get("album"),
+                )
+                diagnostics["youtube_music_lookup"] = {
+                    "status": "attempted",
+                    "query": "{} {}".format(
+                        parts["primary_artist"], parts["base_title"]
+                    ).strip(),
+                    "providers_not_applicable": {
+                        "listenbrainz": "source is already Spotify",
+                        "musicbrainz": "source is already Spotify",
+                        "spotapi": "source is already Spotify",
+                    },
+                }
             if not source:
                 identity = self._fallback_identity(parsed).identity
                 return ResolvedTrack(identity, False)
-            candidates = await self.youtube_music.search(source)
+            candidates = await self.youtube_music.search(
+                source, diagnostics=diagnostics["youtube_music_lookup"]
+                if diagnostics is not None
+                else None
+            )
             if diagnostics is not None:
+                diagnostics["youtube_music_lookup"].update(
+                    status="matched" if select_best_track_match(source, candidates) else (
+                        "no accepted match" if candidates else "no candidates returned"
+                    ),
+                    candidate_count=len(candidates),
+                    candidates=[dict(candidate) for candidate in candidates],
+                )
                 diagnostics["youtube_music_candidates"] = [
                     dict(candidate) for candidate in candidates
                 ]
             selected = select_best_track_match(source, candidates)
+            if selected:
+                metadata_fills = _fill_missing_metadata(source, selected[0])
+                if diagnostics is not None:
+                    diagnostics["selected_candidate_metadata_fills"] = metadata_fills
             if diagnostics is not None:
                 scored = []
                 for candidate in candidates:
@@ -706,6 +847,9 @@ class TrackResolver:
             )
 
         source = await self.youtube_music.get(parsed["source_id"])
+        if diagnostics is not None:
+            diagnostics["resolution_direction"] = "youtube_to_spotify"
+            diagnostics["source_metadata"] = dict(source) if source else None
         if not source:
             identity = self._fallback_identity(parsed).identity
             return ResolvedTrack(identity, False)
@@ -714,7 +858,9 @@ class TrackResolver:
             "MUSIC_VIDEO_TYPE_ATV",
             "ATV",
         }:
-            audio = await self._find_audio_version(source)
+            audio = await self._find_audio_version(
+                source, diagnostics=diagnostics
+            )
             if audio:
                 if audio["ytm_video_id"] not in ytm_ids:
                     ytm_ids.insert(0, audio["ytm_video_id"])
@@ -728,16 +874,26 @@ class TrackResolver:
 
         spotify_diagnostics = None
         if diagnostics is not None:
-            spotify_diagnostics = {"providers": [], "candidates": []}
+            spotify_diagnostics = {
+                "providers": [
+                    {"provider": name, "status": "not attempted"}
+                    for name in ("listenbrainz", "musicbrainz", "spotapi")
+                ],
+                "candidates": [],
+                "provider_details": {},
+                "provider_statuses": {},
+            }
             diagnostics["spotify_lookup"] = spotify_diagnostics
         spotify_match, provider = await self._find_spotify(
             source, diagnostics=spotify_diagnostics
         )
         if spotify_match:
+            metadata_fills = _fill_missing_metadata(source, spotify_match)
+            if diagnostics is not None:
+                diagnostics["selected_candidate_metadata_fills"] = metadata_fills
             source.update(
                 {
                     "isrc": source.get("isrc"),
-                    "album": source.get("album") or spotify_match.get("album"),
                 }
             )
             return ResolvedTrack(
@@ -761,35 +917,71 @@ class TrackResolver:
             False,
         )
 
-    async def _find_audio_version(self, source):
+    async def _find_audio_version(self, source, diagnostics=None):
+        if diagnostics is not None:
+            diagnostics["audio_version_lookup"] = {"status": "attempted", "attempts": []}
         attempts = [source]
         split = split_video_title(source.get("title"))
         if split:
             # Uploads by other channels usually name the artist in the title.
             attempts.append(dict(source, artists=[split[0]], title=split[1]))
         for attempt in attempts:
+            if diagnostics is not None:
+                parts = normalize_track_parts(
+                    attempt.get("title"), attempt.get("artists"), attempt.get("album")
+                )
+                attempt_diagnostic = {
+                    "query": "{} {}".format(
+                        parts["primary_artist"], parts["base_title"]
+                    ).strip()
+                }
+                diagnostics["audio_version_lookup"]["attempts"].append(attempt_diagnostic)
             candidates = [
                 candidate
-                for candidate in await self.youtube_music.search(attempt)
+                for candidate in await self.youtube_music.search(
+                    attempt,
+                    diagnostics=attempt_diagnostic if diagnostics is not None else None,
+                )
                 if candidate.get("video_type") in {"MUSIC_VIDEO_TYPE_ATV", "ATV"}
             ]
             audio = select_audio_version(attempt, candidates)
+            if diagnostics is not None:
+                attempt_diagnostic.update(
+                    candidate_count=len(candidates),
+                    candidates=[dict(candidate) for candidate in candidates],
+                    selected=dict(audio) if audio else None,
+                )
             if audio:
+                if diagnostics is not None:
+                    diagnostics["audio_version_lookup"]["status"] = "matched"
                 return audio
+        if diagnostics is not None:
+            diagnostics["audio_version_lookup"]["status"] = "no accepted match"
         return None
 
     async def _find_spotify(self, source, diagnostics=None):
-        for name, provider in (
+        providers = (
             ("listenbrainz", self.listenbrainz),
             ("musicbrainz", self.musicbrainz),
             ("spotapi", self.spotapi),
-        ):
+        )
+        for name, provider in providers:
             if provider is None:
+                if diagnostics is not None:
+                    record = next(
+                        item
+                        for item in diagnostics["providers"]
+                        if item["provider"] == name
+                    )
+                    record["status"] = "unavailable: provider not configured"
                 continue
             if diagnostics is not None:
-                diagnostics["providers"].append(
-                    {"provider": name, "status": "attempted"}
+                record = next(
+                    item
+                    for item in diagnostics["providers"]
+                    if item["provider"] == name
                 )
+                record["status"] = "attempted"
             try:
                 match = (
                     await provider.get(source, diagnostics=diagnostics)
@@ -799,13 +991,30 @@ class TrackResolver:
             except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
                 LOGGER.warning("%s Spotify lookup failed", name, exc_info=True)
                 if diagnostics is not None:
-                    diagnostics["providers"][-1]["status"] = "error"
+                    record["status"] = "error"
                 continue
             if diagnostics is not None:
-                diagnostics["providers"][-1]["status"] = (
-                    "matched" if match else "no accepted match"
+                record["status"] = (
+                    "matched"
+                    if match
+                    else diagnostics.get("provider_statuses", {}).get(
+                        name, "no accepted match"
+                    )
                 )
+                details = diagnostics["provider_details"].setdefault(name, {})
+                if details.get("status") == "searching":
+                    details["status"] = record["status"]
             if match:
+                if diagnostics is not None:
+                    record["candidate_id"] = (
+                        match.get("spotify_id")
+                        or match.get("ytm_video_id")
+                    )
+                    for remaining in diagnostics["providers"]:
+                        if remaining["status"] == "not attempted":
+                            remaining["status"] = (
+                                "not used: previous provider matched"
+                            )
                 return match, name
         return None, None
 

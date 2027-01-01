@@ -2,8 +2,10 @@ import asyncio
 import copy
 import json
 import os
+import platform
 import uuid
 from datetime import date, datetime, timedelta
+from importlib import metadata as importlib_metadata
 from io import BytesIO
 from typing import Optional
 from urllib.parse import urlsplit
@@ -3266,6 +3268,28 @@ class MusicLeague(commands.Cog, name="musicleague"):
             force=True,
             diagnostics=diagnostics,
         )
+        dependency_versions = {}
+        for package in ("aiohttp", "ytmusicapi", "spotapi", "discord.py"):
+            try:
+                dependency_versions[package] = importlib_metadata.version(package)
+            except importlib_metadata.PackageNotFoundError:
+                dependency_versions[package] = None
+        diagnostics["runtime"] = {
+            "python": platform.python_version(),
+            "dependencies": dependency_versions,
+        }
+        if resolved is not None:
+            existing_isrc = resolved.get("isrc")
+            isrc = await self.track_resolver.enrich_isrc(resolved)
+            diagnostics["isrc_lookup"] = {
+                "status": (
+                    "already present"
+                    if existing_isrc
+                    else ("matched" if isrc else "no accepted match")
+                ),
+                "isrc": isrc,
+                "provider": "deezer",
+            }
         identity = dict(resolved) if resolved else None
         spotify_url = identity.get("spotify_url") if identity else None
         youtube_url = identity.get("ytm_url") if identity else None
@@ -3283,14 +3307,29 @@ class MusicLeague(commands.Cog, name="musicleague"):
             "resolver_diagnostics": diagnostics,
         }
         if resolution_error:
-            title = "⚠️ Link could not be resolved"
+            status_title = "⚠️ Link could not be resolved"
             colour = EMBED_WARNING
         elif cross_platform:
-            title = "✅ Cross-platform match found"
+            status_title = "✅ Cross-platform match found"
             colour = EMBED_SUCCESS
         else:
-            title = "🔎 Resolved on one platform"
+            status_title = "🔎 Resolved on one platform"
             colour = EMBED_WARNING
+        identity_title = (
+            str(identity.get("title") or "Song link diagnostic")[:250]
+            if identity
+            else "Song link diagnostic"
+        )
+        identity_artist = (
+            ", ".join(str(artist) for artist in identity.get("artists") or [])
+            if identity
+            else ""
+        )
+        identity_album = (
+            str(identity.get("album") or "")
+            if identity
+            else ""
+        )
         source_confidence_text = (
             f"{float(source_confidence):.1%}"
             if isinstance(source_confidence, (int, float))
@@ -3309,7 +3348,9 @@ class MusicLeague(commands.Cog, name="musicleague"):
         )
         candidate_rows = []
         youtube_scores = diagnostics.get("youtube_music_match_scores") or []
+        youtube_lookup = diagnostics.get("youtube_music_lookup") or {}
         spotify_lookup = diagnostics.get("spotify_lookup") or {}
+        audio_lookup = diagnostics.get("audio_version_lookup") or {}
         provider_scores = spotify_lookup.get("candidates") or []
         for item in youtube_scores:
             candidate_rows.append(
@@ -3326,7 +3367,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             rendered = []
             for item in candidate_rows[:8]:
                 candidate = item.get("candidate") or {}
-                title = discord.utils.escape_markdown(
+                candidate_title = discord.utils.escape_markdown(
                     str(candidate.get("title") or "Unavailable")[:80]
                 )
                 score = item.get("score")
@@ -3339,7 +3380,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     else item.get("rejection") or "rejected"
                 )
                 rendered.append(
-                    f"• **{title}** — `{item.get('provider', 'unknown')}` — "
+                    f"• **{candidate_title}** — `{item.get('provider', 'unknown')}` — "
                     f"{score_text}, {decision}"
                 )
             if len(candidate_rows) > len(rendered):
@@ -3347,22 +3388,66 @@ class MusicLeague(commands.Cog, name="musicleague"):
                     f"• …and {len(candidate_rows) - len(rendered)} more in the JSON dump"
                 )
             candidate_text = "\n\n### Candidates checked\n" + "\n".join(rendered)
-        elif spotify_lookup:
-            attempted = [
-                item.get("provider")
-                for item in spotify_lookup.get("providers") or []
-            ]
+        elif youtube_lookup or spotify_lookup:
             candidate_text = (
                 "\n\n### Candidates checked\n"
+                "The lookup completed without returning any scored candidates."
+            )
+
+        provider_rows = []
+        if youtube_lookup:
+            provider_rows.append(
+                {
+                    "provider": "ytmusicapi",
+                    "status": youtube_lookup.get("status", "unknown"),
+                    "query": youtube_lookup.get("query"),
+                }
+            )
+            provider_rows.extend(
+                {
+                    "provider": name,
+                    "status": f"not used: {reason}",
+                }
+                for name, reason in (
+                    youtube_lookup.get("providers_not_applicable") or {}
+                ).items()
+            )
+        provider_details = spotify_lookup.get("provider_details") or {}
+        for provider in spotify_lookup.get("providers") or []:
+            row = dict(provider)
+            details = provider_details.get(row.get("provider"), {})
+            if details.get("query"):
+                row["query"] = details["query"]
+            provider_rows.append(row)
+        provider_text = ""
+        if provider_rows:
+            attempted = [
+                f"• `{item.get('provider', 'unknown')}`: "
+                f"{item.get('status', 'unknown')}"
                 + (
-                    "No Spotify candidates were returned by "
-                    + ", ".join(str(item) for item in attempted)
-                    + "."
-                    if attempted
-                    else "No cross-platform providers returned candidates."
+                    f" (`{item['query']}`)"
+                    if item.get("query")
+                    else ""
                 )
+                for item in provider_rows
+            ]
+            provider_text = "\n\n### Provider attempts\n" + "\n".join(attempted)
+        if audio_lookup:
+            provider_text += (
+                "\n\n### Audio-version lookup\n"
+                f"`ytmusicapi`: {audio_lookup.get('status', 'unknown')} "
+                f"({len(audio_lookup.get('attempts') or [])} search attempt(s))"
+            )
+        metadata_fills = diagnostics.get("selected_candidate_metadata_fills") or {}
+        if metadata_fills:
+            provider_text += (
+                "\n\n### Metadata completed from verified counterpart\n"
+                + ", ".join(sorted(metadata_fills))
             )
         result = (
+            f"## {status_title}\n\n"
+            f"**Artist:** {identity_artist or 'Unknown'}\n"
+            f"**Album:** {identity_album or 'Unknown'}\n\n"
             "### Parse result\n"
             f"Platform: `{parsed.get('platform') or 'unknown'}`\n"
             f"Source ID: `{parsed.get('source_id') or 'none'}`\n\n"
@@ -3374,6 +3459,7 @@ class MusicLeague(commands.Cog, name="musicleague"):
             f"Resolver path: `{resolved_via}`\n"
             f"Spotify: {spotify_url or 'Not found'}\n"
             f"YouTube Music: {youtube_url or 'Not found'}"
+            + provider_text
             + candidate_text
             + error_text
         )
@@ -3386,13 +3472,17 @@ class MusicLeague(commands.Cog, name="musicleague"):
             filename="musicleague-link-diagnostics.json",
         )
         try:
+            diagnostic_embed = _music_league_embed(
+                identity_title,
+                result
+                + "\n\nNothing was saved. The JSON attachment contains the full data dump.",
+                colour,
+            )
+            artwork_url = identity.get("artwork_url") if identity else None
+            if self._is_https_url(artwork_url):
+                diagnostic_embed.set_thumbnail(url=artwork_url)
             await ctx.send(
-                embed=_music_league_embed(
-                    title,
-                    result
-                    + "\n\nNothing was saved. The JSON attachment contains the full data dump.",
-                    colour,
-                ),
+                embed=diagnostic_embed,
                 file=attachment,
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
