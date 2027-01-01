@@ -101,8 +101,8 @@ their sources. Preserve those credits and licenses when changing them.
   `_set_winner_prompt`; the first winner's theme disables the button. The
   submissions message no longer mentions winners.
 - Resolver: YouTube→Spotify uses ListenBrainz labs `spotify-id-from-metadata`
-  (`release_name` must be sent, even empty), then MusicBrainz, and optionally
-  SpotAPI search if separately installed; candidates are re-verified through
+  (`release_name` must be sent, even empty), then MusicBrainz and SpotAPI search;
+  candidates are re-verified through
   the Spotify embed. SpotAPI 2.1 requires Python 3.11+ and its catalogue
   session must be closed on unload. Official (OMV) videos may run up to 90s
   longer than the matched audio release. Bump `CACHE_VERSION` when matching
@@ -122,7 +122,8 @@ their sources. Preserve those credits and licenses when changing them.
   repository-wide runtime compatibility guarantee: for example, GuildStats
   declares Python 3.10+ and Red 3.5.3+ in its metadata. Check the relevant
   cog's `info.json` and Red/discord.py APIs before changing compatibility.
-- Music League lists `pytz` and `aiohttp`; GuildStats lists Pillow, Plotly,
+- Music League requires Python 3.11+ and lists `pytz`, `aiohttp`, `ytmusicapi`,
+  and `spotapi>=2.1.3,<2.2`; GuildStats lists Pillow, Plotly,
   pandas, `kaleido==0.1.0`, and fonttools. Red supplies the framework context;
   check each cog's metadata rather than assuming a shared dependency set.
 

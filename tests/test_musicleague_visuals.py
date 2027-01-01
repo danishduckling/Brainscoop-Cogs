@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import logging
 import sys
 import types
@@ -614,6 +615,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         async def lookup(*args, **kwargs):
             kwargs["diagnostics"].update(
                 {
+                    "selected_candidate_metadata_fills": {"album": "Album"},
                     "youtube_music_match_scores": [
                         {
                             "candidate": {
@@ -637,27 +639,95 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
             return identity, None
 
         self.cog._lookup_track = AsyncMock(side_effect=lookup)
+        self.cog.track_resolver = MagicMock(
+            enrich_isrc=AsyncMock(return_value="US-ABC-26-00001")
+        )
+        payloads = []
+
+        async def capture_send(**kwargs):
+            file = kwargs["file"]
+            position = file.fp.tell()
+            payloads.append(json.loads(file.fp.read().decode("utf-8")))
+            file.fp.seek(position)
+            return MagicMock()
+
         ctx = MagicMock()
         ctx.guild = MagicMock()
         ctx.interaction = MagicMock()
         ctx.defer = AsyncMock()
-        ctx.send = AsyncMock()
+        ctx.send = AsyncMock(side_effect=capture_send)
         await self.cog.test_link(ctx, "https://youtu.be/video123")
         lookup = self.cog._lookup_track.await_args
         self.assertEqual(lookup.kwargs["cache"], {})
         self.assertTrue(lookup.kwargs["force"])
         self.assertIn("diagnostics", lookup.kwargs)
         call = ctx.send.await_args
+        self.assertEqual(call.kwargs["embed"].title, "Song")
+        self.assertNotEqual(call.kwargs["embed"].title, "Wrong version")
+        self.assertIn("Cross-platform match found", call.kwargs["embed"].description)
+        self.assertIn("**Artist:** Unknown", call.kwargs["embed"].description)
         self.assertIn("87.0%", call.kwargs["embed"].description)
         self.assertIn("Cross-platform match: **Yes**", call.kwargs["embed"].description)
         self.assertIn("Wrong version", call.kwargs["embed"].description)
         self.assertIn("72.0%, rejected", call.kwargs["embed"].description)
+        self.assertIn(
+            "Metadata completed from verified counterpart",
+            call.kwargs["embed"].description,
+        )
         self.assertTrue(call.kwargs["ephemeral"])
         self.assertEqual(
             call.kwargs["file"].filename,
             "musicleague-link-diagnostics.json",
         )
         self.assertTrue(call.kwargs["file"].fp.closed)
+        self.assertIn("runtime", payloads[0]["resolver_diagnostics"])
+        self.assertIn(
+            "spotapi",
+            payloads[0]["resolver_diagnostics"]["runtime"]["dependencies"],
+        )
+        self.assertEqual(
+            payloads[0]["resolver_diagnostics"]["isrc_lookup"]["status"],
+            "matched",
+        )
+
+    async def test_testlink_reports_unavailable_provider_explicitly(self):
+        identity = {
+            "title": "Song",
+            "spotify_url": None,
+            "ytm_url": "https://music.youtube.com/watch?v=video123",
+            "source_confidence": 0.95,
+            "cross_platform_confidence": None,
+            "resolved_via": "ytmusic",
+        }
+
+        async def lookup(*args, **kwargs):
+            kwargs["diagnostics"].update(
+                {
+                    "spotify_lookup": {
+                        "providers": [
+                            {
+                                "provider": "spotapi",
+                                "status": "unavailable",
+                            }
+                        ],
+                        "candidates": [],
+                    }
+                }
+            )
+            return identity, None
+
+        self.cog._lookup_track = AsyncMock(side_effect=lookup)
+        self.cog.track_resolver = MagicMock(
+            enrich_isrc=AsyncMock(return_value=None)
+        )
+        ctx = MagicMock()
+        ctx.interaction = MagicMock()
+        ctx.defer = AsyncMock()
+        ctx.send = AsyncMock()
+        await self.cog.test_link(ctx, "https://youtu.be/video123")
+        description = ctx.send.await_args.kwargs["embed"].description
+        self.assertIn("`spotapi`: unavailable", description)
+        self.assertNotIn("no accepted match", description)
 
     async def test_own_song_warning_has_one_heading_in_live_and_preview(self):
         self.cog._get_weekly_state = AsyncMock(return_value=("2026-12-20", "voting", "UTC"))
@@ -878,6 +948,46 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback.identity["spotify_url"], "https://open.spotify.com/track/abc123")
         self.assertIsNone(fallback.identity["ytm_url"])
 
+    async def test_selected_counterpart_fills_only_missing_source_metadata(self):
+        resolver = self.module.TrackResolver()
+        source = {
+            "spotify_id": "abc123",
+            "title": "Source title",
+            "artists": ["Source artist"],
+            "album": None,
+            "duration_s": 181,
+            "artwork_url": "https://example.com/source.png",
+        }
+        counterpart = {
+            "ytm_video_id": "video123",
+            "title": "Source title",
+            "artists": ["Source artist"],
+            "album": "Candidate album",
+            "duration_s": 181,
+            "artwork_url": "https://example.com/candidate.png",
+        }
+        resolver.spotify = MagicMock(get=AsyncMock(return_value=dict(source)))
+        resolver.youtube_music = MagicMock(
+            search=AsyncMock(return_value=[counterpart])
+        )
+        diagnostics = {}
+        result = await resolver._resolve_parsed(
+            {"platform": "spotify", "source_id": "abc123"},
+            diagnostics=diagnostics,
+        )
+        self.assertEqual(result.identity["title"], "Source title")
+        self.assertEqual(result.identity["artists"], ["Source artist"])
+        self.assertEqual(result.identity["album"], "Candidate album")
+        self.assertEqual(
+            result.identity["artwork_url"],
+            "https://example.com/source.png",
+        )
+
+        self.assertEqual(
+            diagnostics["selected_candidate_metadata_fills"],
+            {"album": "Candidate album"},
+        )
+
     @staticmethod
     def _spotapi_track(track_id, title="Midnight Song", duration=200, artist="Artist"):
         return types.SimpleNamespace(
@@ -965,6 +1075,18 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await provider.get(source))
                     await provider.close()
                 spotify.get.assert_awaited_once_with("good123")
+
+    async def test_spotapi_reports_missing_dependency_in_diagnostics(self):
+        source = {"title": "Song", "artists": ["Artist"], "duration_s": 200}
+        provider, _, _, _ = self._spotapi_fixture([])
+        diagnostics = {"provider_statuses": {}}
+        with patch.dict(sys.modules, {"spotapi": None}):
+            with self.assertLogs("red.brainscoop-cogs.musicleague.resolver", level="ERROR"):
+                self.assertIsNone(await provider.get(source, diagnostics=diagnostics))
+        self.assertEqual(
+            diagnostics["provider_statuses"]["spotapi"],
+            "unavailable",
+        )
 
     async def test_spotapi_match_is_used_after_existing_providers(self):
         source = {
