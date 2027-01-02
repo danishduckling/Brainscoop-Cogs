@@ -903,8 +903,8 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         self.cog._lookup_track = AsyncMock()
         for force in (False, True):
             for url in (
-                "https://soundcloud.com/artist/song",
-                "https://artist.bandcamp.com/track/song",
+                "https://unsupported.example/track/song",
+                "https://example.com/track/song",
                 "https://open.spotify.com.example.com/track/abc",
                 "https://open.spotify.com/album/abc",
             ):
@@ -947,6 +947,27 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Song added", title)
                 self.assertEqual(colour, self.module.EMBED_SUCCESS)
                 self.assertEqual(rounds["2026-12-20"]["submissions"][0]["url"], url)
+
+    async def test_submission_modal_reports_callback_errors_and_does_not_expire(self):
+        modal = self.module.SubmitSongModal(self.cog, 42)
+        interaction = MagicMock()
+        interaction.user.id = 7
+        interaction.response.is_done.return_value = False
+        interaction.response.send_message = AsyncMock()
+        error = RuntimeError("save failed")
+
+        self.assertIsNone(modal.timeout)
+        with patch.object(self.module.LOGGER, "exception") as log_exception:
+            await modal.on_error(interaction, error)
+
+        log_exception.assert_called_once()
+        self.assertIn("42", str(log_exception.call_args))
+        self.assertIn("7", str(log_exception.call_args))
+        interaction.response.send_message.assert_awaited_once()
+        self.assertIn(
+            "could not be submitted",
+            interaction.response.send_message.await_args.kwargs["embed"].description,
+        )
 
     async def test_submission_confirmation_previews_playlist_entry_and_allows_changes(self):
         song = {
@@ -1035,7 +1056,7 @@ class MusicLeagueVisualTests(unittest.IsolatedAsyncioTestCase):
         for status, destination, accepted in (
             (200, "https://open.spotify.com/track/abc123", True),
             (200, "https://open.spotify.com/album/abc123", False),
-            (200, "https://soundcloud.com/artist/song", False),
+            (200, "https://unsupported.example/track/song", False),
             (404, short_url, False),
         ):
             with self.subTest(destination=destination, status=status):

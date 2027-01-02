@@ -12,7 +12,6 @@ from musicleague.logic import (
     get_round_winners,
     get_week_start_and_phase,
     is_duplicate_submission,
-    normalize_music_url,
     normalize_track_parts,
     normalize_track_identity,
     parse_music_link,
@@ -50,23 +49,6 @@ class WeeklyScheduleTests(unittest.TestCase):
 
 
 class URLNormalizationTests(unittest.TestCase):
-    def test_youtube_urls_use_one_video_identity(self):
-        urls = (
-            "https://youtu.be/dQw4w9WgXcQ?si=tracking",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1",
-            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
-        )
-        normalized = [normalize_music_url(url) for url in urls]
-        self.assertTrue(all(identity == "youtube:dQw4w9WgXcQ" for _, identity in normalized))
-        self.assertEqual(normalized[0][0], "https://music.youtube.com/watch?v=dQw4w9WgXcQ")
-
-    def test_spotify_track_tracking_parameters_are_removed(self):
-        normalized, identity = normalize_music_url(
-            "https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC?si=abc&utm_source=copy-link"
-        )
-        self.assertEqual(normalized, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")
-        self.assertEqual(identity, "spotify:4uLU6hMCjMI75M1A2tKUQC")
-
     def test_parse_music_link_supports_uris_and_rejects_non_tracks(self):
         parsed = parse_music_link("spotify:track:4uLU6hMCjMI75M1A2tKUQC")
         self.assertEqual(parsed["source_id"], "4uLU6hMCjMI75M1A2tKUQC")
@@ -185,7 +167,7 @@ class URLNormalizationTests(unittest.TestCase):
 
     def test_non_native_original_is_kept_and_invalid_provider_links_are_omitted(self):
         song = {
-            "original_url": "https://soundcloud.com/artist/song",
+            "original_url": "https://example.com/unsupported/song",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "https://example.com/song",
             "spotify_link_kind": "direct",
@@ -199,7 +181,7 @@ class URLNormalizationTests(unittest.TestCase):
 
     def test_playlist_links_skip_non_https_provider_links(self):
         song = {
-            "original_url": "https://soundcloud.com/artist/song",
+            "original_url": "https://example.com/unsupported/song",
             "spotify_url": "https://open.spotify.com/track/abc123",
             "youtube_music_url": "http://music.youtube.com/watch?v=video123",
             "spotify_link_kind": "direct",

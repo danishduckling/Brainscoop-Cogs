@@ -782,7 +782,7 @@ class SubmitSongModal(discord.ui.Modal):
     def __init__(self, cog, guild_id, replacing=False, default_url=None):
         super().__init__(
             title="Change your submission" if replacing else "Submit a song",
-            timeout=300,
+            timeout=None,
         )
         self.cog = cog
         self.guild_id = guild_id
@@ -823,6 +823,38 @@ class SubmitSongModal(discord.ui.Modal):
             embed,
             view=view,
         )
+
+    async def on_error(self, interaction, error):
+        LOGGER.exception(
+            "Music League submission form failed for guild %s and user %s",
+            self.guild_id,
+            getattr(interaction.user, "id", "unknown"),
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        embed = _music_league_embed(
+            "⚠️ Submission failed",
+            "Your song could not be submitted. Please try again and report this "
+            "error to a server admin if it continues.",
+            EMBED_ERROR,
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    embed=embed,
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await interaction.response.send_message(
+                    embed=embed,
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except discord.HTTPException:
+            LOGGER.warning(
+                "Could not report Music League submission failure to the user",
+                exc_info=True,
+            )
 
 
 class MusicLeague(commands.Cog, name="musicleague"):
